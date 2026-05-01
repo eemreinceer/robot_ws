@@ -1,0 +1,4 @@
+[console_scripts]
+arm_controller = ai_arm_control.arm_controller:main
+coordinator_node = ai_arm_control.coordinator_node:main
+vision_node = ai_arm_control.vision_node:main

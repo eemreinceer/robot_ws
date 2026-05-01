@@ -1,0 +1,61 @@
+# AI Arm Control — Parametre Konfigürasyonu
+
+# ---- Arm Controller Parametreleri ----
+arm_controller_node:
+  ros__parameters:
+    use_sim_time: true
+    planning_group: "arm"
+    base_frame: "base_link"
+    planning_time: 10.0
+    velocity_scaling: 0.30
+    acceleration_scaling: 0.30
+    gripper_joint_name: "gripper_joint"
+    arm_joints: ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
+
+# ---- Vision Node Parametreleri ----
+vision_node:
+  ros__parameters:
+    use_sim_time: true
+    camera_topic: "/overhead_camera/image_raw"
+
+    # HSV renk filtresi — Kırmızı nesne tespiti (pure red, tight range)
+    hsv_lower_h: 0
+    hsv_lower_s: 120
+    hsv_lower_v: 80
+    hsv_upper_h: 10
+    hsv_upper_s: 255
+    hsv_upper_v: 255
+
+    # İkinci kırmızı aralığı (wrap-around)
+    hsv_lower2_h: 170
+    hsv_upper2_h: 180
+
+    # Minimum kontur alanı — yüksek tut, gürültüyü filtrele
+    min_contour_area: 300
+
+    # Zemin düzlemi yüksekliği
+    ground_plane_z: 0.025
+
+    # Fallback kamera konumu (ai_camera.sdf ile uyumlu: pose 0.5 0.0 1.0 pi 0 0)
+    fallback_camera_x: 0.5
+    fallback_camera_y: 0.0
+    fallback_camera_z: 1.0
+    fallback_camera_pitch: 0.0
+
+# ---- Coordinator Node Parametreleri ----
+coordinator_node:
+  ros__parameters:
+    use_sim_time: true
+    confirmation_count: 5
+    confirmation_tolerance: 0.10
+    detection_timeout: 15.0
+    grab_wait_seconds: 2.0
+    cooldown_seconds: 5.0
+    auto_restart: true
+    # Kutu 5cm yüksekliğinde + kavrama açıklığı
+    grasp_z_offset: 0.10
+    # Home (bırakma) pozisyonu
+    lift_x: 0.25
+    lift_y: 0.30
+    lift_z: 0.40
+    motion_timeout: 90.0

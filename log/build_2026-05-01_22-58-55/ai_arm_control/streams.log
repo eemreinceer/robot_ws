@@ -1,0 +1,29 @@
+[0.509s] Invoking command in '/home/pipe/robot_ws/src/ai_arm_control': PYTHONPATH=/home/pipe/robot_ws/build/ai_arm_control/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py egg_info --egg-base ../../build/ai_arm_control build --build-base /home/pipe/robot_ws/build/ai_arm_control/build install --record /home/pipe/robot_ws/build/ai_arm_control/install.log --single-version-externally-managed install_data
+[0.675s] running egg_info
+[0.685s] writing ../../build/ai_arm_control/ai_arm_control.egg-info/PKG-INFO
+[0.685s] writing dependency_links to ../../build/ai_arm_control/ai_arm_control.egg-info/dependency_links.txt
+[0.689s] writing entry points to ../../build/ai_arm_control/ai_arm_control.egg-info/entry_points.txt
+[0.689s] writing requirements to ../../build/ai_arm_control/ai_arm_control.egg-info/requires.txt
+[0.689s] writing top-level names to ../../build/ai_arm_control/ai_arm_control.egg-info/top_level.txt
+[0.710s] reading manifest file '../../build/ai_arm_control/ai_arm_control.egg-info/SOURCES.txt'
+[0.710s] writing manifest file '../../build/ai_arm_control/ai_arm_control.egg-info/SOURCES.txt'
+[0.711s] running build
+[0.711s] running build_py
+[0.711s] copying ai_arm_control/arm_controller.py -> /home/pipe/robot_ws/build/ai_arm_control/build/lib/ai_arm_control
+[0.711s] copying ai_arm_control/coordinator_node.py -> /home/pipe/robot_ws/build/ai_arm_control/build/lib/ai_arm_control
+[0.711s] running install
+[0.714s] running install_lib
+[0.727s] copying /home/pipe/robot_ws/build/ai_arm_control/build/lib/ai_arm_control/arm_controller.py -> /home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages/ai_arm_control
+[0.727s] copying /home/pipe/robot_ws/build/ai_arm_control/build/lib/ai_arm_control/coordinator_node.py -> /home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages/ai_arm_control
+[0.728s] byte-compiling /home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages/ai_arm_control/arm_controller.py to arm_controller.cpython-312.pyc
+[0.729s] byte-compiling /home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages/ai_arm_control/coordinator_node.py to coordinator_node.cpython-312.pyc
+[0.730s] running install_data
+[0.730s] running install_egg_info
+[0.743s] removing '/home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages/ai_arm_control-0.1.0-py3.12.egg-info' (and everything under it)
+[0.743s] Copying ../../build/ai_arm_control/ai_arm_control.egg-info to /home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages/ai_arm_control-0.1.0-py3.12.egg-info
+[0.744s] running install_scripts
+[0.822s] Installing arm_controller script to /home/pipe/robot_ws/install/ai_arm_control/lib/ai_arm_control
+[0.823s] Installing coordinator_node script to /home/pipe/robot_ws/install/ai_arm_control/lib/ai_arm_control
+[0.823s] Installing vision_node script to /home/pipe/robot_ws/install/ai_arm_control/lib/ai_arm_control
+[0.823s] writing list of installed files to '/home/pipe/robot_ws/build/ai_arm_control/install.log'
+[0.842s] Invoked command in '/home/pipe/robot_ws/src/ai_arm_control' returned '0': PYTHONPATH=/home/pipe/robot_ws/build/ai_arm_control/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py egg_info --egg-base ../../build/ai_arm_control build --build-base /home/pipe/robot_ws/build/ai_arm_control/build install --record /home/pipe/robot_ws/build/ai_arm_control/install.log --single-version-externally-managed install_data
