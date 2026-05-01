@@ -1,0 +1,19 @@
+[0.747s] Invoking command in '/home/pipe/robot_ws/build/ai_arm_control': PYTHONPATH=/home/pipe/robot_ws/build/ai_arm_control/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/pipe/robot_ws/build/ai_arm_control/build --no-deps symlink_data
+[0.946s] running develop
+[1.067s] running egg_info
+[1.080s] writing ai_arm_control.egg-info/PKG-INFO
+[1.080s] writing dependency_links to ai_arm_control.egg-info/dependency_links.txt
+[1.080s] writing entry points to ai_arm_control.egg-info/entry_points.txt
+[1.080s] writing requirements to ai_arm_control.egg-info/requires.txt
+[1.080s] writing top-level names to ai_arm_control.egg-info/top_level.txt
+[1.104s] reading manifest file 'ai_arm_control.egg-info/SOURCES.txt'
+[1.105s] writing manifest file 'ai_arm_control.egg-info/SOURCES.txt'
+[1.118s] running build_ext
+[1.119s] Creating /home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages/ai-arm-control.egg-link (link to .)
+[1.120s] Installing arm_controller script to /home/pipe/robot_ws/install/ai_arm_control/lib/ai_arm_control
+[1.120s] Installing coordinator_node script to /home/pipe/robot_ws/install/ai_arm_control/lib/ai_arm_control
+[1.120s] Installing vision_node script to /home/pipe/robot_ws/install/ai_arm_control/lib/ai_arm_control
+[1.120s] 
+[1.120s] Installed /home/pipe/robot_ws/build/ai_arm_control
+[1.120s] running symlink_data
+[1.139s] Invoked command in '/home/pipe/robot_ws/build/ai_arm_control' returned '0': PYTHONPATH=/home/pipe/robot_ws/build/ai_arm_control/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/pipe/robot_ws/install/ai_arm_control/lib/python3.12/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/pipe/robot_ws/build/ai_arm_control/build --no-deps symlink_data

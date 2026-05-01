@@ -1,0 +1,44 @@
+[0.149s] Invoking command in '/home/pipe/robot_ws/build/my_robot_description': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/home/pipe/robot_ws/install/ai_arm_control:/opt/ros/jazzy /usr/bin/cmake --build /home/pipe/robot_ws/build/my_robot_description -- -j4 -l4
+[0.173s] Invoked command in '/home/pipe/robot_ws/build/my_robot_description' returned '0': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/home/pipe/robot_ws/install/ai_arm_control:/opt/ros/jazzy /usr/bin/cmake --build /home/pipe/robot_ws/build/my_robot_description -- -j4 -l4
+[0.180s] Invoking command in '/home/pipe/robot_ws/build/my_robot_description': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/home/pipe/robot_ws/install/ai_arm_control:/opt/ros/jazzy /usr/bin/cmake --install /home/pipe/robot_ws/build/my_robot_description
+[0.185s] -- Install configuration: "Release"
+[0.185s] -- Execute custom install script
+[0.185s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/meshes/base_link.STL
+[0.185s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/meshes/gripper_link.STL
+[0.185s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/meshes/gripper_link_2.STL
+[0.186s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/meshes/link_1.STL
+[0.186s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/meshes/link_2.STL
+[0.186s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/meshes/link_3.STL
+[0.186s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/meshes/link_4.STL
+[0.186s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/meshes/link_5.STL
+[0.186s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/meshes/link_6.STL
+[0.186s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/urdf/Assem1.SLDASM.csv
+[0.186s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/urdf/my_robot.urdf.xacro
+[0.186s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/launch/display.launch
+[0.187s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/launch/display.launch.py
+[0.187s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/launch/gazebo.launch
+[0.187s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/config/joint_limits.yaml
+[0.187s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/config/joint_names_Assem1.SLDASM.yaml
+[0.187s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/config/kinematics.yaml
+[0.187s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/config/moveit_controllers.yaml
+[0.187s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/config/my_robot.srdf
+[0.188s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/config/ompl_planning.yaml
+[0.188s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/config/pilz_cartesian_limits.yaml
+[0.188s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/config/ros2_controllers.yaml
+[0.188s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/rviz/my_robot.rviz
+[0.188s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/ament_index/resource_index/package_run_dependencies/my_robot_description
+[0.188s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/ament_index/resource_index/parent_prefix_path/my_robot_description
+[0.188s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/environment/ament_prefix_path.sh
+[0.189s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/environment/ament_prefix_path.dsv
+[0.189s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/environment/path.sh
+[0.189s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/environment/path.dsv
+[0.189s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/local_setup.bash
+[0.189s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/local_setup.sh
+[0.189s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/local_setup.zsh
+[0.189s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/local_setup.dsv
+[0.189s] -- Symlinking: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/package.dsv
+[0.194s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/ament_index/resource_index/packages/my_robot_description
+[0.194s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/cmake/my_robot_descriptionConfig.cmake
+[0.194s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/cmake/my_robot_descriptionConfig-version.cmake
+[0.194s] -- Up-to-date symlink: /home/pipe/robot_ws/install/my_robot_description/share/my_robot_description/package.xml
+[0.195s] Invoked command in '/home/pipe/robot_ws/build/my_robot_description' returned '0': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/home/pipe/robot_ws/install/ai_arm_control:/opt/ros/jazzy /usr/bin/cmake --install /home/pipe/robot_ws/build/my_robot_description

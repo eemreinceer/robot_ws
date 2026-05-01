@@ -1,0 +1,204 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="my_robot">
+
+  <link name="world" />
+  <link name="base_footprint"/>
+
+  <joint name="world_fixed" type="fixed">
+    <parent link="world" />
+    <child link="base_footprint" />
+    <origin xyz="0 0 0" rpy="0 0 0" />
+  </joint>
+
+  <joint name="base_footprint_to_base_link" type="fixed">
+    <parent link="base_footprint" />
+    <child link="base_link" />
+    <origin xyz="0 0 0" rpy="0 0 0" />
+  </joint>
+
+  <!-- base_link -->
+  <link name="base_link">
+    <visual><geometry><mesh filename="package://my_robot_description/meshes/base_link.STL" scale="1 1 1"/></geometry></visual>
+    <collision><geometry><mesh filename="package://my_robot_description/meshes/base_link.STL" scale="1 1 1"/></geometry></collision>
+    <inertial>
+      <mass value="5.7724"/><origin xyz="0.0014257 0.0014257 0.038711"/>
+      <inertia ixx="0.036499" ixy="0.00079967" ixz="-4.1268E-05" iyy="0.036499" iyz="-4.1268E-05" izz="0.066642"/>
+    </inertial>
+  </link>
+  <gazebo reference="base_link"><visual><material><ambient>0.2 0.2 0.2 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse><specular>0.1 0.1 0.1 1</specular></material></visual></gazebo>
+
+  <!-- joint_1 -->
+  <joint name="joint_1" type="revolute">
+    <parent link="base_link"/><child link="link_1"/>
+    <origin xyz="0 0 0.084" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="50" velocity="1.0"/>
+  </joint>
+  <link name="link_1">
+    <visual><geometry><mesh filename="package://my_robot_description/meshes/link_1.STL" scale="1 1 1"/></geometry></visual>
+    <collision><geometry><mesh filename="package://my_robot_description/meshes/link_1.STL" scale="1 1 1"/></geometry></collision>
+    <inertial>
+      <mass value="2.3103"/><origin xyz="-0.016899 0.054576 0.082921"/>
+      <inertia ixx="0.022819" ixy="0.0032721" ixz="0.0026642" iyy="0.012905" iyz="-0.0086898" izz="0.016236"/>
+    </inertial>
+  </link>
+  <gazebo reference="link_1"><visual><material><ambient>1.0 0.4 0.0 1</ambient><diffuse>1.0 0.4 0.0 1</diffuse><specular>0.5 0.5 0.5 1</specular></material></visual></gazebo>
+
+  <!-- joint_2 -->
+  <joint name="joint_2" type="revolute">
+    <parent link="link_1"/><child link="link_2"/>
+    <origin xyz="-0.017977 0.15026 0.16" rpy="1.5708 0 1.8224"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="-1.57" upper="1.57" effort="30" velocity="1.0"/>
+  </joint>
+  <link name="link_2">
+    <visual><geometry><mesh filename="package://my_robot_description/meshes/link_2.STL" scale="1 1 1"/></geometry></visual>
+    <collision><geometry><mesh filename="package://my_robot_description/meshes/link_2.STL" scale="1 1 1"/></geometry></collision>
+    <inertial>
+      <mass value="0.84164"/><origin xyz="-0.035186 0.11263 0.016262"/>
+      <inertia ixx="0.011886" ixy="0.0031054" ixz="-4.1037E-05" iyy="0.0013895" iyz="6.7358E-05" izz="0.012982"/>
+    </inertial>
+  </link>
+  <gazebo reference="link_2"><visual><material><ambient>0.3 0.3 0.3 1</ambient><diffuse>0.3 0.3 0.3 1</diffuse><specular>0.2 0.2 0.2 1</specular></material></visual></gazebo>
+
+  <!-- joint_3 -->
+  <joint name="joint_3" type="revolute">
+    <parent link="link_2"/><child link="link_3"/>
+    <origin xyz="-0.076756 0.29001 0.04" rpy="3.1416 0 3.1416"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="-1.57" upper="1.57" effort="30" velocity="1.0"/>
+  </joint>
+  <link name="link_3">
+    <visual><geometry><mesh filename="package://my_robot_description/meshes/link_3.STL" scale="1 1 1"/></geometry></visual>
+    <collision><geometry><mesh filename="package://my_robot_description/meshes/link_3.STL" scale="1 1 1"/></geometry></collision>
+    <inertial>
+      <mass value="1.2927"/><origin xyz="0.035601 -0.037629 0.08616"/>
+      <inertia ixx="0.001754" ixy="0.0001726" ixz="-8.5504E-05" iyy="0.0062718" iyz="0.00012145" izz="0.0066493"/>
+    </inertial>
+  </link>
+  <gazebo reference="link_3"><visual><material><ambient>1.0 0.4 0.0 1</ambient><diffuse>1.0 0.4 0.0 1</diffuse><specular>0.5 0.5 0.5 1</specular></material></visual></gazebo>
+
+  <!-- joint_4 -->
+  <joint name="joint_4" type="revolute">
+    <parent link="link_3"/><child link="link_4"/>
+    <origin xyz="0.21109 -0.039556 0.088" rpy="-1.5708 1.5642 -1.5449"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="20" velocity="1.0"/>
+  </joint>
+  <link name="link_4">
+    <visual><geometry><mesh filename="package://my_robot_description/meshes/link_4.STL" scale="1 1 1"/></geometry></visual>
+    <collision><geometry><mesh filename="package://my_robot_description/meshes/link_4.STL" scale="1 1 1"/></geometry></collision>
+    <inertial>
+      <mass value="0.61716"/><origin xyz="-5.4399E-10 -2.1507E-10 0.090877"/>
+      <inertia ixx="0.0019839" ixy="3.4062E-05" ixz="1.8599E-11" iyy="0.0021341" iyz="6.7806E-12" izz="0.00057314"/>
+    </inertial>
+  </link>
+  <gazebo reference="link_4"><visual><material><ambient>0.3 0.3 0.3 1</ambient><diffuse>0.3 0.3 0.3 1</diffuse><specular>0.2 0.2 0.2 1</specular></material></visual></gazebo>
+
+  <!-- joint_5 -->
+  <joint name="joint_5" type="revolute">
+    <parent link="link_4"/><child link="link_5"/>
+    <origin xyz="0.0097741 -0.0021137 0.149" rpy="-1.5708 -0.88248 1.3578"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.57" upper="1.57" effort="20" velocity="1.0"/>
+  </joint>
+  <link name="link_5">
+    <visual><geometry><mesh filename="package://my_robot_description/meshes/link_5.STL" scale="1 1 1"/></geometry></visual>
+    <collision><geometry><mesh filename="package://my_robot_description/meshes/link_5.STL" scale="1 1 1"/></geometry></collision>
+    <inertial>
+      <mass value="0.31757"/><origin xyz="0.030294 -0.051184 0.01"/>
+      <inertia ixx="0.00029932" ixy="4.5809E-05" ixz="1.6941E-20" iyy="0.00024903" iyz="-5.0822E-20" izz="0.00032932"/>
+    </inertial>
+  </link>
+  <gazebo reference="link_5"><visual><material><ambient>1.0 0.4 0.0 1</ambient><diffuse>1.0 0.4 0.0 1</diffuse><specular>0.5 0.5 0.5 1</specular></material></visual></gazebo>
+
+  <!-- joint_6 -->
+  <joint name="joint_6" type="revolute">
+    <parent link="link_5"/><child link="link_6"/>
+    <origin xyz="0.059593 -0.10069 0.01" rpy="1.5708 1.2858 0.53442"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="10" velocity="2.0"/>
+  </joint>
+  <link name="link_6">
+    <visual><geometry><mesh filename="package://my_robot_description/meshes/link_6.STL" scale="1 1 1"/></geometry></visual>
+    <collision><geometry><mesh filename="package://my_robot_description/meshes/link_6.STL" scale="1 1 1"/></geometry></collision>
+    <inertial>
+      <mass value="0.076892"/><origin xyz="-2.7756E-17 -1.1102E-16 -0.0066144"/>
+      <inertia ixx="3.7613E-05" ixy="-1.591E-06" ixz="9.7409E-21" iyy="3.25E-05" iyz="-1.9482E-20" izz="4.0209E-05"/>
+    </inertial>
+  </link>
+  <gazebo reference="link_6"><visual><material><ambient>0.2 0.2 0.2 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse><specular>0.1 0.1 0.1 1</specular></material></visual></gazebo>
+
+  <!-- joint_gripper -->
+  <joint name="gripper_joint" type="revolute">
+    <parent link="link_6"/><child link="gripper_link"/>
+    <origin xyz="0.00256 0.041712 0.0098921" rpy="1.5708 -0.54451 1.2924"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="0.15" upper="1.047" effort="10" velocity="1.5"/>
+  </joint>
+  <link name="gripper_link">
+    <!-- y offset: gripper_link.STL base extends -5mm behind pivot into link_6 body; shift +12mm forward to clear -->
+    <visual><origin xyz="0 0.012 0" rpy="0 0 0"/><geometry><mesh filename="package://my_robot_description/meshes/gripper_link.STL" scale="1 1 1"/></geometry></visual>
+    <collision><origin xyz="0 0.012 0" rpy="0 0 0"/><geometry><mesh filename="package://my_robot_description/meshes/gripper_link.STL" scale="1 1 1"/></geometry></collision>
+    <inertial>
+      <mass value="0.038673"/><origin xyz="0.0083427 0.066635 0.009"/>
+      <inertia ixx="4.4554E-05" ixy="-9.6218E-06" ixz="-6.3527E-21" iyy="5.9172E-06" iyz="5.2728E-20" izz="4.863E-05"/>
+    </inertial>
+  </link>
+  <gazebo reference="gripper_link">
+    <visual><material><ambient>0.5 0.5 0.5 1</ambient><diffuse>0.5 0.5 0.5 1</diffuse><specular>0.8 0.8 0.8 1</specular></material></visual>
+    <collision>
+      <surface>
+        <friction><ode><mu>80.0</mu><mu2>80.0</mu2></ode></friction>
+        <contact><ode><kp>1e6</kp><kd>100.0</kd><min_depth>0.001</min_depth><max_vel>0.01</max_vel></ode></contact>
+      </surface>
+    </collision>
+  </gazebo>
+
+  <!-- gripper_joint_2 -->
+  <joint name="gripper_joint_2" type="revolute">
+    <parent link="gripper_link"/><child link="gripper_link_2"/>
+    <origin xyz="-0.069815 0.042279 -0.005" rpy="0 0 0"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="-1.047" upper="-0.15" effort="10" velocity="1.5"/>
+    <!-- mimic removed: gz-sim-mimic-system unavailable; gripper_joint_2 driven directly by controller -->
+  </joint>
+  <link name="gripper_link_2">
+    <!-- y offset: gripper_link_2.STL base extends -9mm behind pivot; shift +14mm forward to clear -->
+    <visual><origin xyz="0 0.014 0" rpy="0 0 0"/><geometry><mesh filename="package://my_robot_description/meshes/gripper_link_2.STL" scale="1 1 1"/></geometry></visual>
+    <collision><origin xyz="0 0.014 0" rpy="0 0 0"/><geometry><mesh filename="package://my_robot_description/meshes/gripper_link_2.STL" scale="1 1 1"/></geometry></collision>
+    <inertial>
+      <mass value="0.038673"/><origin xyz="0.022853 0.064322 0.014"/>
+      <inertia ixx="4.1832E-05" ixy="-1.3796E-05" ixz="3.2611E-20" iyy="8.6393E-06" iyz="2.8111E-20" izz="4.863E-05"/>
+    </inertial>
+  </link>
+  <gazebo reference="gripper_link_2">
+    <visual><material><ambient>0.5 0.5 0.5 1</ambient><diffuse>0.5 0.5 0.5 1</diffuse><specular>0.8 0.8 0.8 1</specular></material></visual>
+    <collision>
+      <surface>
+        <friction><ode><mu>80.0</mu><mu2>80.0</mu2></ode></friction>
+        <contact><ode><kp>1e6</kp><kd>100.0</kd><min_depth>0.001</min_depth><max_vel>0.01</max_vel></ode></contact>
+      </surface>
+    </collision>
+  </gazebo>
+
+  <!-- ROS 2 Control -->
+  <ros2_control name="GazeboSimSystem" type="system">
+    <hardware><plugin>gz_ros2_control/GazeboSimSystem</plugin></hardware>
+    <joint name="joint_1"><command_interface name="position"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="joint_2"><command_interface name="position"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="joint_3"><command_interface name="position"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="joint_4"><command_interface name="position"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="joint_5"><command_interface name="position"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="joint_6"><command_interface name="position"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="gripper_joint"><command_interface name="position"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="gripper_joint_2"><command_interface name="position"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+  </ros2_control>
+
+  <gazebo>
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+      <parameters>/home/pipe/robot_ws/ros2_controllers.yaml</parameters>
+    </plugin>
+  </gazebo>
+
+</robot>
