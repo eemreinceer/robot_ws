@@ -47,24 +47,22 @@ def generate_launch_description():
         name='camera_bridge',
         arguments=[
             '/overhead_camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
-            '/gripper/attach@std_msgs/msg/Empty]gz.msgs.Empty',
-            '/gripper/detach@std_msgs/msg/Empty]gz.msgs.Empty',
         ],
         output='screen',
         parameters=[{'use_sim_time': True}],
     )
 
     # ---- Kamera Statik TF ----
-    # ai_camera.sdf: <pose>1.0 0.0 1.0 0 0.8 3.1415</pose>
-    # world → camera_link static transform yayınla
-    # static_transform_publisher: x y z yaw pitch roll parent child
+    # ai_camera.sdf: <pose>0.5 0.0 1.0 3.14159 0 0</pose>
+    # SDF pose order: x y z roll pitch yaw
+    # static_transform_publisher args: x y z yaw pitch roll parent child
     camera_static_tf = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
         name='camera_static_tf',
         arguments=[
-            '--x', '1.0', '--y', '0.0', '--z', '1.0',
-            '--roll', '0.0', '--pitch', '0.8', '--yaw', '3.1415',
+            '--x', '0.5', '--y', '0.0', '--z', '1.0',
+            '--roll', '3.14159', '--pitch', '0.0', '--yaw', '0.0',
             '--frame-id', 'world', '--child-frame-id', 'camera_link'
         ],
         parameters=[{'use_sim_time': True}],
@@ -89,6 +87,15 @@ def generate_launch_description():
         parameters=[params_file],
     )
 
+    # ---- Planning Scene Manager ----
+    planning_scene_manager = Node(
+        package='ai_arm_control',
+        executable='planning_scene_manager',
+        name='planning_scene_manager',
+        output='screen',
+        parameters=[{'use_sim_time': True, 'ground_plane_z': 0.0}],
+    )
+
     # ---- Coordinator Node ----
     coordinator_node = Node(
         package='ai_arm_control',
@@ -98,14 +105,25 @@ def generate_launch_description():
         parameters=[params_file],
     )
 
+    # ---- Position Error Node ----
+    position_error_node = Node(
+        package='ai_arm_control',
+        executable='position_error_node',
+        name='position_error_node',
+        output='screen',
+        parameters=[params_file],
+    )
+
     return LaunchDescription(
         declared_arguments + [
-            LogInfo(msg='🚀 AI Arm Control sistemi başlatılıyor...'),
+            LogInfo(msg='🚀 AI Arm Control v2 başlatılıyor...'),
             camera_bridge,
             camera_static_tf,
+            planning_scene_manager,
             vision_node,
             arm_controller_node,
             coordinator_node,
+            position_error_node,
             LogInfo(msg='✅ Tüm node\'lar başlatıldı.'),
         ]
     )

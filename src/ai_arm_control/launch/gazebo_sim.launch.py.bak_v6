@@ -1,0 +1,223 @@
+import os
+import yaml
+from launch import LaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    ExecuteProcess,
+    RegisterEventHandler,
+    SetEnvironmentVariable,
+    TimerAction,
+)
+from launch.event_handlers import OnProcessExit
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch_ros.actions import Node
+import xacro
+from ament_index_python.packages import get_package_share_directory
+
+
+def load_yaml(package_name, file_path):
+    """Load a YAML file from a package share directory."""
+    full_path = os.path.join(get_package_share_directory(package_name), file_path)
+    with open(full_path, 'r') as f:
+        return yaml.safe_load(f)
+
+
+def generate_launch_description():
+    # Package directories
+    robot_pkg_dir = get_package_share_directory('my_robot_description')
+    ai_arm_pkg_dir = get_package_share_directory('ai_arm_control')
+
+    # Environment Variables
+    set_qt_platform = SetEnvironmentVariable('QT_QPA_PLATFORM', 'xcb')
+    set_gz_resource_path = SetEnvironmentVariable(
+        'GZ_SIM_RESOURCE_PATH',
+        os.path.join(robot_pkg_dir, '..')
+    )
+
+    # Paths
+    xacro_file = os.path.join(robot_pkg_dir, "urdf", "my_robot.urdf.xacro")
+    srdf_path = os.path.join(robot_pkg_dir, "config", "my_robot.srdf")
+    world_sdf = os.path.join(robot_pkg_dir, "worlds", "ai_world.sdf")
+    controllers_yaml = os.path.join(robot_pkg_dir, "config", "ros2_controllers.yaml")
+
+    # Robot description from xacro
+    doc = xacro.process_file(xacro_file)
+    robot_description_xml = doc.toxml()
+
+    # Read SRDF content
+    with open(srdf_path, 'r') as f:
+        robot_description_semantic = f.read()
+
+    # Load MoveIt YAML configs manually to avoid MoveItConfigsBuilder issues
+    kinematics_yaml = load_yaml("my_robot_description", "config/kinematics.yaml")
+    ompl_planning_yaml = load_yaml("my_robot_description", "config/ompl_planning.yaml")
+    joint_limits_yaml = load_yaml("my_robot_description", "config/joint_limits.yaml")
+    moveit_controllers_yaml = load_yaml("my_robot_description", "config/moveit_controllers.yaml")
+    cartesian_limits_yaml = load_yaml("my_robot_description", "config/pilz_cartesian_limits.yaml")
+
+    # Build MoveIt parameters dict
+    moveit_params = {
+        'robot_description': robot_description_xml,
+        'robot_description_semantic': robot_description_semantic,
+        'robot_description_kinematics': kinematics_yaml,
+        'robot_description_planning': joint_limits_yaml,
+        'planning_pipelines': ['ompl'],
+        'default_planning_pipeline': 'ompl',
+        'ompl': ompl_planning_yaml,
+        'use_sim_time': True,
+    }
+    # Merge in moveit controller manager settings
+    moveit_params.update(moveit_controllers_yaml)
+
+    # Planning scene monitor params
+    planning_scene_monitor_params = {
+        'publish_planning_scene': True,
+        'publish_geometry_updates': True,
+        'publish_state_updates': True,
+        'publish_transforms_updates': True,
+        'publish_robot_description': True,
+        'publish_robot_description_semantic': True,
+    }
+
+    # Gazebo Sim
+    gazebo = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource([
+            os.path.join(get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')
+        ]),
+        launch_arguments={'gz_args': f'-r -v 3 {world_sdf}'}.items(),
+    )
+
+    # Spawn Robot - yere sabitlenmis
+    spawn_robot = Node(
+        package='ros_gz_sim',
+        executable='create',
+        arguments=['-name', 'my_robot', '-topic', 'robot_description'],
+        output='screen',
+    )
+
+    # Controller Spawners — give each spawner the yaml explicitly via --param-file
+    # so the CM does not need to forward params to controller sub-nodes
+    # (that path is broken in Jazzy when CM has params declared but no params_file).
+    joint_state_broadcaster_spawner = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['joint_state_broadcaster', '--param-file', controllers_yaml],
+        output='screen',
+    )
+
+    arm_controller_spawner = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['arm_controller', '--param-file', controllers_yaml],
+        output='screen',
+    )
+
+    gripper_controller_spawner = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['gripper_controller', '--param-file', controllers_yaml],
+        output='screen',
+    )
+
+    # Move Group
+    move_group_node = Node(
+        package='moveit_ros_move_group',
+        executable='move_group',
+        output='screen',
+        parameters=[
+            moveit_params,
+            planning_scene_monitor_params,
+        ],
+    )
+
+    # Bridge - Gazebodan ROSa joint stateleri
+    bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        arguments=[
+            '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
+            '/overhead_camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
+            '/world/empty/pose/info@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V',
+        ],
+        parameters=[{'use_sim_time': True}],
+        output='screen',
+    )
+
+    # Robot State Publisher — subscribes to /joint_states (default) which
+    # gz_ros2_control's joint_state_broadcaster publishes natively over rclcpp.
+    robot_state_publisher = Node(
+        package='robot_state_publisher',
+        executable='robot_state_publisher',
+        name='robot_state_publisher',
+        output='screen',
+        parameters=[
+            {'robot_description': robot_description_xml},
+            {'use_sim_time': True},
+        ],
+    )
+
+    # AI Nodes
+    params_file = os.path.join(ai_arm_pkg_dir, 'config', 'ai_arm_params.yaml')
+    vision_node = Node(
+        package='ai_arm_control', executable='vision_node',
+        parameters=[params_file, {'use_sim_time': True}], output='screen',
+    )
+    arm_controller_node = Node(
+        package='ai_arm_control', executable='arm_controller',
+        parameters=[params_file, {'use_sim_time': True}], output='screen',
+    )
+    coordinator_node = Node(
+        package='ai_arm_control', executable='coordinator_node',
+        parameters=[params_file, {'use_sim_time': True}], output='screen',
+    )
+
+    # RViz - with MoveIt parameters so it can show robot model and planning
+    rviz_config_file = os.path.join(robot_pkg_dir, "rviz", "my_robot.rviz")
+    rviz_node = Node(
+        package='rviz2',
+        executable='rviz2',
+        name='rviz2',
+        output='screen',
+        arguments=['-d', rviz_config_file],
+        parameters=[
+            moveit_params,
+        ],
+    )
+
+    return LaunchDescription([
+        set_qt_platform, set_gz_resource_path,
+        robot_state_publisher, gazebo, spawn_robot, bridge, rviz_node,
+        
+        # Controller'lari robot spawn olduktan sonra baslat
+        RegisterEventHandler(
+            event_handler=OnProcessExit(
+                target_action=spawn_robot,
+                on_exit=[
+                    TimerAction(
+                        period=8.0,
+                        actions=[joint_state_broadcaster_spawner],
+                    )
+                ],
+            )
+        ),
+        RegisterEventHandler(
+            event_handler=OnProcessExit(
+                target_action=joint_state_broadcaster_spawner,
+                on_exit=[
+                    TimerAction(
+                        period=5.0,
+                        actions=[arm_controller_spawner, gripper_controller_spawner],
+                    )
+                ],
+            )
+        ),
+        
+        # AI node'lari controller'lar hazir olduktan sonra
+        RegisterEventHandler(
+            event_handler=OnProcessExit(
+                target_action=arm_controller_spawner,
+                on_exit=[move_group_node, vision_node, arm_controller_node, coordinator_node],
+            )
+        ),
+    ])
