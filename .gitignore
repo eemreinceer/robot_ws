@@ -24,4 +24,4 @@ package-lock.json
 .mcp.json
 *.sdf.bak
 *.launch.py.bak
-*_debug.yaml
+*_debug.yamlopencode.json
