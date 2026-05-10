@@ -54,7 +54,7 @@
 
     <!-- Camera model -->
     <include>
-      <uri>file:///home/pipe/robot_ws/ai_camera.sdf</uri>
+      <uri>file:///home/pipe/projects/robot_ws/ai_camera.sdf</uri>
     </include>
 
     <!-- Pre-spawned red box for initial testing -->

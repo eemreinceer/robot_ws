@@ -1,0 +1,58 @@
+# PID Controller Gains Configuration
+# ================================
+# Her joint icin Proportional (P), Integral (I), Derivative (D) kazanclari.
+# Bu degerler deneysel olarak ayarlanmistir - sisteme gore optimize edilebilir.
+
+# Default gains - dijital kontrol icin
+joint_gains:
+  Joint_1:
+    kp: 1.0
+    ki: 0.0
+    kd: 0.1
+    # P: Proportional kazanc - hataya orantili yanit
+    # I: Integral kazanc - surekli hatayi toplar
+    # D: Derivative kazanc - hatadaki degisime karsi direnc
+
+  Joint_2:
+    kp: 1.0
+    ki: 0.0
+    kd: 0.1
+
+  Joint_3:
+    kp: 1.0
+    ki: 0.0
+    kd: 0.1
+
+  Joint_4:
+    kp: 1.0
+    ki: 0.0
+    kd: 0.1
+
+  Joint_5:
+    kp: 1.0
+    ki: 0.0
+    kd: 0.1
+
+  Joint_6:
+    kp: 1.0
+    ki: 0.0
+    kd: 0.1
+
+# Hata esik degerleri
+thresholds:
+  max_position_error: 0.01      # metre
+  max_orientation_error: 0.05  # radyan
+  convergence_tolerance: 0.001   # iteratif kontrol icin
+
+# Iteratif kontrol parametreleri
+iterative_control:
+  enabled: true
+  max_iterations: 5
+  step_size: 0.001
+  update_rate_hz: 100
+
+# Diger controller ayarlari
+controller:
+  sample_time: 0.01           # 10ms
+  windup_limit: 1.0           # Integral windup onleme
+  derivative_filter: 0.1      # Gurultu onleme icin filtre

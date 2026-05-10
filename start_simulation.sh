@@ -6,7 +6,7 @@
 
 set -e
 
-WS=/home/pipe/robot_ws
+WS=/home/pipe/projects/robot_ws
 SETUP=$WS/install/setup.bash
 
 if [ ! -f "$SETUP" ]; then

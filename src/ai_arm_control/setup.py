@@ -31,6 +31,8 @@ setup(
             'arm_controller = ai_arm_control.arm_controller:main',
             'vision_node = ai_arm_control.vision_node:main',
             'coordinator_node = ai_arm_control.coordinator_node:main',
+            'planning_scene_manager = ai_arm_control.planning_scene_manager:main',
+            'position_error_node = ai_arm_control.position_error_node:main',
         ],
     },
 )

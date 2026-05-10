@@ -1,41 +1,70 @@
-# joint_limits.yaml allows the dynamics properties specified in the URDF to be overwritten or augmented as needed
+# joint_limits.yaml — acceleration limits for TOTG trajectory parameterization
+# NOTE: Position limits below override URDF limits in MoveIt
 
-# For beginners, we recommend setting all joints to have limits
 default_velocity_limit: 1.0
 default_acceleration_limit: 1.0
 
 joint_limits:
-  joint_1:
+  Joint_1:
+    has_position_limits: true
+    min_position: -3.14
+    max_position: 3.14
     has_velocity_limits: true
     max_velocity: 1.0
     has_acceleration_limits: true
     max_acceleration: 1.0
-  joint_2:
+  Joint_2:
+    has_position_limits: true
+    min_position: -1.57
+    max_position: 1.57
     has_velocity_limits: true
     max_velocity: 1.0
     has_acceleration_limits: true
     max_acceleration: 1.0
-  joint_3:
+  Joint_3:
+    has_position_limits: true
+    min_position: -1.57
+    max_position: 1.57
     has_velocity_limits: true
     max_velocity: 1.0
     has_acceleration_limits: true
     max_acceleration: 1.0
-  joint_4:
+  Joint_4:
+    has_position_limits: true
+    min_position: -3.14
+    max_position: 3.14
     has_velocity_limits: true
     max_velocity: 1.0
     has_acceleration_limits: true
     max_acceleration: 1.0
-  joint_5:
+  Joint_5:
+    has_position_limits: true
+    min_position: -1.57
+    max_position: 1.57
     has_velocity_limits: true
     max_velocity: 1.0
     has_acceleration_limits: true
     max_acceleration: 1.0
-  joint_6:
+  Joint_6:
+    has_position_limits: true
+    min_position: -3.14
+    max_position: 3.14
     has_velocity_limits: true
     max_velocity: 2.0
     has_acceleration_limits: true
     max_acceleration: 2.0
-  gripper_joint:
+  Gripper_joint1:
+    has_position_limits: true
+    min_position: -0.6981
+    max_position: 0.0873
+    has_velocity_limits: true
+    max_velocity: 1.5
+    has_acceleration_limits: true
+    max_acceleration: 1.5
+  Gripper_joint2:
+    has_position_limits: true
+    min_position: -0.6981
+    max_position: 0.0873
     has_velocity_limits: true
     max_velocity: 1.5
     has_acceleration_limits: true

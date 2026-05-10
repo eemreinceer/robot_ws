@@ -1,6 +1,6 @@
 <?xml version="1.0" ?>
 <sdf version="1.8">
-  <model name="red_box">
+  <model name="true_red_box">
     <static>false</static>
     <pose>0.4 0.0 1.5 0 0 0</pose>
     <link name="link">

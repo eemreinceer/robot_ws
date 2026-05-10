@@ -1,0 +1,36 @@
+planning_plugins:
+  - pilz_industrial_motion_planner/CommandPlanner
+default_planner_config: PTP
+request_adapters:
+  - default_planning_request_adapters/ResolveConstraintFrames
+  - default_planning_request_adapters/ValidateWorkspaceBounds
+  - default_planning_request_adapters/CheckStartStateBounds
+  - default_planning_request_adapters/CheckStartStateCollision
+response_adapters:
+  - default_planning_response_adapters/ValidateSolution
+  - default_planning_response_adapters/DisplayMotionPath
+capabilities: >-
+    pilz_industrial_motion_planner/MoveGroupSequenceAction
+    pilz_industrial_motion_planner/MoveGroupSequenceService
+
+planner_configs:
+  PTP:
+    type: pilz_industrial_motion_planner/PTP
+  LIN:
+    type: pilz_industrial_motion_planner/LIN
+  CIRC:
+    type: pilz_industrial_motion_planner/CIRC
+
+arm:
+  default_planner_config: PTP
+  planner_configs:
+    - PTP
+    - LIN
+    - CIRC
+  projection_evaluator: joints(Joint_1,Joint_2)
+  longest_valid_segment_fraction: 0.005
+
+gripper:
+  default_planner_config: PTP
+  planner_configs:
+    - PTP

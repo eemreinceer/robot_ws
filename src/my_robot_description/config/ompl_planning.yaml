@@ -24,7 +24,7 @@ arm:
   planner_configs:
     - RRTConnectkConfigDefault
     - RRTstarkConfigDefault
-  projection_evaluator: joints(joint_1,joint_2)
+  projection_evaluator: joints(Joint_1,Joint_2)
   longest_valid_segment_fraction: 0.005
 
 gripper:
