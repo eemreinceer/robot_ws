@@ -57,10 +57,10 @@ RM = /usr/bin/cmake -E rm -f
 EQUALS = =
 
 # The top-level source directory on which CMake was run.
-CMAKE_SOURCE_DIR = /home/pipe/robot_ws/src/my_robot_description
+CMAKE_SOURCE_DIR = /home/pipe/projects/robot_ws/src/my_robot_description
 
 # The top-level build directory on which CMake was run.
-CMAKE_BINARY_DIR = /home/pipe/robot_ws/build/my_robot_description
+CMAKE_BINARY_DIR = /home/pipe/projects/robot_ws/build/my_robot_description
 
 #=============================================================================
 # Targets provided globally by CMake.
@@ -142,9 +142,9 @@ install/strip/fast: preinstall/fast
 
 # The main all target
 all: cmake_check_build_system
-	$(CMAKE_COMMAND) -E cmake_progress_start /home/pipe/robot_ws/build/my_robot_description/CMakeFiles /home/pipe/robot_ws/build/my_robot_description//CMakeFiles/progress.marks
+	$(CMAKE_COMMAND) -E cmake_progress_start /home/pipe/projects/robot_ws/build/my_robot_description/CMakeFiles /home/pipe/projects/robot_ws/build/my_robot_description//CMakeFiles/progress.marks
 	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 all
-	$(CMAKE_COMMAND) -E cmake_progress_start /home/pipe/robot_ws/build/my_robot_description/CMakeFiles 0
+	$(CMAKE_COMMAND) -E cmake_progress_start /home/pipe/projects/robot_ws/build/my_robot_description/CMakeFiles 0
 .PHONY : all
 
 # The main clean target
@@ -197,6 +197,69 @@ my_robot_description_uninstall/fast:
 	$(MAKE) $(MAKESILENT) -f CMakeFiles/my_robot_description_uninstall.dir/build.make CMakeFiles/my_robot_description_uninstall.dir/build
 .PHONY : my_robot_description_uninstall/fast
 
+#=============================================================================
+# Target rules for targets named test_urdf_kinematics
+
+# Build rule for target.
+test_urdf_kinematics: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 test_urdf_kinematics
+.PHONY : test_urdf_kinematics
+
+# fast build rule for target.
+test_urdf_kinematics/fast:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/test_urdf_kinematics.dir/build.make CMakeFiles/test_urdf_kinematics.dir/build
+.PHONY : test_urdf_kinematics/fast
+
+#=============================================================================
+# Target rules for targets named gtest
+
+# Build rule for target.
+gtest: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 gtest
+.PHONY : gtest
+
+# fast build rule for target.
+gtest/fast:
+	$(MAKE) $(MAKESILENT) -f gtest/CMakeFiles/gtest.dir/build.make gtest/CMakeFiles/gtest.dir/build
+.PHONY : gtest/fast
+
+#=============================================================================
+# Target rules for targets named gtest_main
+
+# Build rule for target.
+gtest_main: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 gtest_main
+.PHONY : gtest_main
+
+# fast build rule for target.
+gtest_main/fast:
+	$(MAKE) $(MAKESILENT) -f gtest/CMakeFiles/gtest_main.dir/build.make gtest/CMakeFiles/gtest_main.dir/build
+.PHONY : gtest_main/fast
+
+test/test_urdf_kinematics.o: test/test_urdf_kinematics.cpp.o
+.PHONY : test/test_urdf_kinematics.o
+
+# target to build an object file
+test/test_urdf_kinematics.cpp.o:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/test_urdf_kinematics.dir/build.make CMakeFiles/test_urdf_kinematics.dir/test/test_urdf_kinematics.cpp.o
+.PHONY : test/test_urdf_kinematics.cpp.o
+
+test/test_urdf_kinematics.i: test/test_urdf_kinematics.cpp.i
+.PHONY : test/test_urdf_kinematics.i
+
+# target to preprocess a source file
+test/test_urdf_kinematics.cpp.i:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/test_urdf_kinematics.dir/build.make CMakeFiles/test_urdf_kinematics.dir/test/test_urdf_kinematics.cpp.i
+.PHONY : test/test_urdf_kinematics.cpp.i
+
+test/test_urdf_kinematics.s: test/test_urdf_kinematics.cpp.s
+.PHONY : test/test_urdf_kinematics.s
+
+# target to generate assembly for a file
+test/test_urdf_kinematics.cpp.s:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/test_urdf_kinematics.dir/build.make CMakeFiles/test_urdf_kinematics.dir/test/test_urdf_kinematics.cpp.s
+.PHONY : test/test_urdf_kinematics.cpp.s
+
 # Help Target
 help:
 	@echo "The following are some of the valid targets for this Makefile:"
@@ -212,6 +275,12 @@ help:
 	@echo "... test"
 	@echo "... my_robot_description_uninstall"
 	@echo "... uninstall"
+	@echo "... gtest"
+	@echo "... gtest_main"
+	@echo "... test_urdf_kinematics"
+	@echo "... test/test_urdf_kinematics.o"
+	@echo "... test/test_urdf_kinematics.i"
+	@echo "... test/test_urdf_kinematics.s"
 .PHONY : help
 
 

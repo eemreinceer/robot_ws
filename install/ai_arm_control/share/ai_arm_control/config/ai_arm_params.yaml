@@ -1,1 +1,105 @@
-/home/pipe/robot_ws/build/ai_arm_control/config/ai_arm_params.yaml
+# AI Arm Control — Parametre Konfigürasyonu (v2)
+# Pilz Cartesian + Adaptif Gripper
+
+# ---- Arm Controller Parametreleri ----
+arm_controller_node:
+  ros__parameters:
+    use_sim_time: true
+    planning_group: "arm"
+    base_frame: "world"
+    target_frame: "base_link"
+    planning_time: 5.0
+    # Daha yavas ve kararli hareketler
+    velocity_scaling: 0.3
+    acceleration_scaling: 0.3
+    target_frame: "base_link"
+    gripper_joint_name: "Gripper_joint1"
+    arm_joints: ["Joint_1", "Joint_2", "Joint_3", "Joint_4", "Joint_5", "Joint_6"]
+    # Pilz Cartesian pipeline
+    planning_pipeline: "pilz_industrial_motion_planner"
+    # LIN modu varsayilan
+    planner_id: "LIN"
+
+# ---- Vision Node Parametreleri ----
+vision_node:
+  ros__parameters:
+    use_sim_time: true
+    camera_topic: "/overhead_camera/image_raw"
+
+    # HSV renk filtresi — Kırmızı nesne tespiti
+    hsv_lower_h: 0
+    hsv_lower_s: 120
+    hsv_lower_v: 80
+    hsv_upper_h: 10
+    hsv_upper_s: 255
+    hsv_upper_v: 255
+
+    # İkinci kırmızı aralığı (wrap-around)
+    hsv_lower2_h: 170
+    hsv_upper2_h: 180
+
+    # Minimum kontur alanı
+    min_contour_area: 300
+
+    # Zemin düzlemi yüksekliği
+    ground_plane_z: 0.025
+
+    # Fallback kamera konumu
+    fallback_camera_x: 0.5
+    fallback_camera_y: 0.0
+    fallback_camera_z: 1.0
+    fallback_camera_pitch: 0.0
+
+    # Nesne boyutu tespiti yontemi
+    # "gz_model" = Gazebo CLI (simülasyon)
+    # "opencv_contour" = Gercek kamera (ileride)
+    object_detection_method: "gz_model"
+
+    # gz model polling
+    model_name: "true_red_box"
+    world_name: "empty"
+    poll_rate_hz: 1.0
+    gz_call_timeout_sec: 3.0
+    falling_z_threshold: 0.15
+    workspace_x_min: 0.10
+    workspace_x_max: 0.35
+    workspace_y_abs_max: 0.20
+
+# ---- Coordinator Node Parametreleri ----
+coordinator_node:
+  ros__parameters:
+    use_sim_time: true
+    confirmation_count: 3
+    confirmation_tolerance: 0.15
+    detection_timeout: 15.0
+    # Cartesian approach & descent
+    approach_z_offset: 0.15        # Nesne uzerinden 15cm yukari hover (IK için daha kolay pozisyon)
+    descent_velocity_scale: 0.1   # Cartesian iniste %10 hiz
+    grab_wait_seconds: 0.5
+    cooldown_seconds: 3.0
+    auto_restart: true
+    # Dinamik grasp: nesne yuksekligine gore ayarlanir
+    # grasp_z_offset = object_height / 2 + finger_clearance
+    # Artirilmis: 0.15m (pratik erisim için)
+    default_grasp_z_offset: 0.15
+    finger_clearance: 0.03       # 3cm parmak alti bosluk
+    # Place pozisyonu
+    place_x: 0.60
+    place_y: -0.20
+    place_z: 0.25
+    motion_timeout: 20.0
+    # Gripper adaptasyonu
+    safety_margin_m: 0.005         # 5mm guvenlik payi
+    gripper_finger_length: 0.065   # 6.5cm
+    gripper_base_offset: 0.025    # 2.5cm
+    # Adimli kavrama
+    gripper_close_steps: 5
+    gripper_step_delay_sec: 0.3
+
+# ---- Planning Scene Manager Parametreleri ----
+planning_scene_manager:
+  ros__parameters:
+    use_sim_time: true
+    ground_plane_z: 0.0
+    ground_plane_size: 100.0
+    publish_rate_hz: 0.2

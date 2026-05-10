@@ -4,6 +4,3 @@ source;share/ai_arm_control/hook/pythonpath.sh
 source;share/ai_arm_control/hook/ament_prefix_path.ps1
 source;share/ai_arm_control/hook/ament_prefix_path.dsv
 source;share/ai_arm_control/hook/ament_prefix_path.sh
-source;../../build/ai_arm_control/share/ai_arm_control/hook/pythonpath_develop.ps1
-source;../../build/ai_arm_control/share/ai_arm_control/hook/pythonpath_develop.dsv
-source;../../build/ai_arm_control/share/ai_arm_control/hook/pythonpath_develop.sh

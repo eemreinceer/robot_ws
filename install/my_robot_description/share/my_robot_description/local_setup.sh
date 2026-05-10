@@ -1,1 +1,1 @@
-/home/pipe/robot_ws/build/my_robot_description/ament_cmake_environment_hooks/local_setup.sh
+/home/pipe/projects/robot_ws/build/my_robot_description/ament_cmake_environment_hooks/local_setup.sh
