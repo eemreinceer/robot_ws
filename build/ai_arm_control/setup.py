@@ -1,1 +1,0 @@
-/home/pipe/robot_ws/src/ai_arm_control/setup.py

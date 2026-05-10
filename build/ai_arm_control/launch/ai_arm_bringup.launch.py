@@ -1,1 +1,1 @@
-/home/pipe/robot_ws/src/ai_arm_control/launch/ai_arm_bringup.launch.py
+/home/pipe/projects/robot_ws/src/ai_arm_control/launch/ai_arm_bringup.launch.py

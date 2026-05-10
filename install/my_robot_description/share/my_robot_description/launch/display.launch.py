@@ -1,1 +1,1 @@
-/home/pipe/robot_ws/src/my_robot_description/launch/display.launch.py
+/home/pipe/projects/robot_ws/src/my_robot_description/launch/display.launch.py
