@@ -39,40 +39,14 @@
   <!-- Parallel gripper fingers never collide with each other -->
   <disable_collisions link1="Gripper_link1" link2="Gripper_link2" reason="Never"/>
 
-  <!-- Non-adjacent pairs -->
-  <!-- Critical: these pairs CAN collide at extreme joint angles -->
+  <!-- Non-adjacent pairs: only disable those that cannot physically collide -->
   <disable_collisions link1="base_link" link2="Link_2" reason="Default"/>
-  <disable_collisions link1="base_link" link2="Link_3" reason="Default"/>
-  <disable_collisions link1="base_link" link2="Link_4" reason="Default"/>
-  <disable_collisions link1="base_link" link2="Link_5" reason="Default"/>
-  <disable_collisions link1="base_link" link2="Link_6" reason="Default"/>
-  <disable_collisions link1="base_link" link2="Gripper_link1" reason="Default"/>
-  <disable_collisions link1="base_link" link2="Gripper_link2" reason="Default"/>
-
-  <disable_collisions link1="Link_1" link2="Link_3" reason="Default"/>
-  <disable_collisions link1="Link_1" link2="Link_4" reason="Default"/>
-  <disable_collisions link1="Link_1" link2="Link_5" reason="Default"/>
-  <disable_collisions link1="Link_1" link2="Link_6" reason="Default"/>
-  <disable_collisions link1="Link_1" link2="Gripper_link1" reason="Default"/>
-  <disable_collisions link1="Link_1" link2="Gripper_link2" reason="Default"/>
-
   <disable_collisions link1="Link_2" link2="Link_4" reason="Default"/>
-  <disable_collisions link1="Link_2" link2="Link_5" reason="Default"/>
-  <disable_collisions link1="Link_2" link2="Link_6" reason="Default"/>
-  <disable_collisions link1="Link_2" link2="Gripper_link1" reason="Default"/>
-  <disable_collisions link1="Link_2" link2="Gripper_link2" reason="Default"/>
-
   <disable_collisions link1="Link_3" link2="Link_5" reason="Default"/>
-  <disable_collisions link1="Link_3" link2="Link_6" reason="Default"/>
-  <disable_collisions link1="Link_3" link2="Gripper_link1" reason="Default"/>
-  <disable_collisions link1="Link_3" link2="Gripper_link2" reason="Default"/>
-
   <disable_collisions link1="Link_4" link2="Link_6" reason="Default"/>
-  <disable_collisions link1="Link_4" link2="Gripper_link1" reason="Default"/>
-  <disable_collisions link1="Link_4" link2="Gripper_link2" reason="Default"/>
-
   <disable_collisions link1="Link_5" link2="Gripper_link1" reason="Default"/>
   <disable_collisions link1="Link_5" link2="Gripper_link2" reason="Default"/>
+
 
   <disable_collisions link1="base_link" link2="world" reason="Never"/>
 

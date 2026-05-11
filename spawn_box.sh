@@ -62,6 +62,14 @@ SDF=$(cat <<EOF
 EOF
 )
 
+echo "Eski kutu varsa siliniyor: ${MODEL_NAME}"
+gz service -s /world/empty/remove \
+    --reqtype gz.msgs.Entity \
+    --reptype gz.msgs.Boolean \
+    --timeout 2000 \
+    --req "name: '${MODEL_NAME}', type: MODEL" \
+    || true
+
 echo "Kirmizi kutu spawn ediliyor: X=${X}, Y=${Y}, Z=${Z}"
 
 gz service -s /world/empty/create \

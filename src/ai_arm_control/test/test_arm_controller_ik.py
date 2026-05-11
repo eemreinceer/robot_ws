@@ -2,6 +2,7 @@ import pytest
 from unittest.mock import MagicMock
 import rclpy
 from ai_arm_control.arm_controller import ArmController, ArmState
+from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import MoveItErrorCodes
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
@@ -110,15 +111,19 @@ class TestIKResultHandling:
 
     def test_ik_success_triggers_send_joint_goal(self):
         called_positions = []
-        orig_send = self.node._send_joint_goal
-
-        def stub(positions):
-            called_positions.append(positions)
-
-        self.node._send_joint_goal = stub
+        self.node._send_joint_goal = lambda positions: called_positions.append(positions)
+        # Prevent real call_async if FK validation unexpectedly triggers a retry
+        self.node._try_ik = MagicMock()
         self.node._state = ArmState.PLANNING
         self.node._ik_retry_count = 0
-        self.node._ik_target_pose = MagicMock()
+
+        # FK([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]) = (-0.1451, -0.2896, 0.2957)
+        # Provide matching target so FK error < 5cm and no retry is triggered
+        target = PoseStamped()
+        target.pose.position.x = -0.1451
+        target.pose.position.y = -0.2896
+        target.pose.position.z = 0.2957
+        self.node._ik_target_pose = target
 
         future = self._make_ik_future([0.1, 0.2, 0.3, 0.4, 0.5, 0.6])
         self.node._on_ik_result(future)

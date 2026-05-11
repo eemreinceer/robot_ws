@@ -54,7 +54,7 @@
     <origin xyz="0.11106 0.11837 0.16" rpy="-1.5708 0 1.2093"/>
     <parent link="Link_1"/><child link="Link_2"/>
     <axis xyz="0 0 -1"/>
-    <limit lower="-1.57" upper="1.57" effort="30" velocity="1.0"/>
+    <limit lower="-3.14" upper="3.14" effort="30" velocity="1.0"/>
     <dynamics damping="0.5" friction="0.1"/>
   </joint>
   <link name="Link_2">
@@ -73,7 +73,7 @@
     <origin xyz="-0.019287 -0.29938 0.0020019" rpy="0 0 0"/>
     <parent link="Link_2"/><child link="Link_3"/>
     <axis xyz="0 0 -1"/>
-    <limit lower="-1.57" upper="1.57" effort="30" velocity="1.0"/>
+    <limit lower="-3.14" upper="3.14" effort="30" velocity="1.0"/>
     <dynamics damping="0.5" friction="0.1"/>
   </joint>
   <link name="Link_3">
@@ -111,7 +111,7 @@
     <origin xyz="-0.011421 0.0051115 0.133" rpy="1.5707 0.74125 1.1495"/>
     <parent link="Link_4"/><child link="Link_5"/>
     <axis xyz="0 0 1"/>
-    <limit lower="-1.57" upper="1.57" effort="20" velocity="1.0"/>
+    <limit lower="-3.14" upper="3.14" effort="20" velocity="1.0"/>
     <dynamics damping="0.5" friction="0.1"/>
   </joint>
   <link name="Link_5">
@@ -208,11 +208,11 @@
       <state_interface name="position"/><state_interface name="velocity"/>
     </joint>
     <joint name="Joint_2">
-      <command_interface name="position"><param name="min">-1.57</param><param name="max">1.57</param></command_interface>
+      <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
     </joint>
     <joint name="Joint_3">
-      <command_interface name="position"><param name="min">-1.57</param><param name="max">1.57</param></command_interface>
+      <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
     </joint>
     <joint name="Joint_4">
@@ -220,7 +220,7 @@
       <state_interface name="position"/><state_interface name="velocity"/>
     </joint>
     <joint name="Joint_5">
-      <command_interface name="position"><param name="min">-1.57</param><param name="max">1.57</param></command_interface>
+      <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
     </joint>
     <joint name="Joint_6">

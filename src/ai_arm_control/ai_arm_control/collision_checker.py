@@ -34,7 +34,7 @@ class BoundingBox:
 
     def intersects(self, other: 'BoundingBox') -> bool:
         """Iki kutu kesisiyor mu?"""
-        return (np.any(self.max >= other.min) and np.any(self.min <= other.max))
+        return (np.all(self.max >= other.min) and np.all(self.min <= other.max))
 
     def volume(self) -> float:
         """Kutu hacmi."""
@@ -83,14 +83,27 @@ class RobotLink:
 
 
 class CollisionChecker:
-    LINK_BOUNDS = {
-        'base_link': BoundingBox([-0.1, -0.1, -0.1], [0.1, 0.1, 0.2]),
-        'Link_1': BoundingBox([-0.08, -0.08, 0.0], [0.08, 0.08, 0.35]),
-        'Link_2': BoundingBox([-0.06, -0.06, 0.0], [0.06, 0.06, 0.4]),
-        'Link_3': BoundingBox([-0.05, -0.05, 0.0], [0.05, 0.05, 0.35]),
-        'Link_4': BoundingBox([-0.04, -0.04, 0.0], [0.04, 0.04, 0.25]),
-        'Link_5': BoundingBox([-0.03, -0.03, 0.0], [0.03, 0.03, 0.15]),
-        'Link_6': BoundingBox([-0.03, -0.03, 0.0], [0.03, 0.03, 0.1]),
+    # Sphere-based link models based on URDF dimensions
+    # (local_z_offset, radius) - Each link has multiple spheres to cover its volume
+    # Reduced sizes to avoid false positives
+    LINK_SPHERES = {
+        'base_link': [(0.04, 0.06)],
+        'Link_1':    [(0.04, 0.04), (0.12, 0.04)],
+        'Link_2':    [(0.08, 0.03), (0.20, 0.03), (0.30, 0.025)],
+        'Link_3':    [(0.05, 0.025), (0.15, 0.025)],
+        'Link_4':    [(0.05, 0.02), (0.10, 0.02)],
+        'Link_5':    [(0.06, 0.02), (0.12, 0.02)],
+        'Link_6':    [(0.01, 0.015)],
+    }
+
+    # Adjacent links that are allowed to collide (physically connected)
+    ADJACENT_PAIRS = {
+        ('base_link', 'Link_1'),
+        ('Link_1', 'Link_2'),
+        ('Link_2', 'Link_3'),
+        ('Link_3', 'Link_4'),
+        ('Link_4', 'Link_5'),
+        ('Link_5', 'Link_6'),
     }
 
     def __init__(self):
@@ -111,59 +124,85 @@ class CollisionChecker:
         """Tum obstacle'lari temizle."""
         self._obstacles.clear()
 
+    def _get_link_spheres_global(self, joint_positions: List[float]) -> List[dict]:
+        """Robot linklerinin global sphere pozisyonlarini hesapla."""
+        spheres = []
+        
+        # Base link sphere (static at origin)
+        for offset, radius in self.LINK_SPHERES['base_link']:
+            spheres.append({
+                'link': 'base_link',
+                'center': np.array([0.0, 0.0, offset]),
+                'radius': radius
+            })
+
+        # Moveable links
+        transforms = self._fk.compute_all_transforms(joint_positions)
+        for i, T in enumerate(transforms):
+            link_name = f'Link_{i+1}'
+            if link_name in self.LINK_SPHERES:
+                for offset, radius in self.LINK_SPHERES[link_name]:
+                    # Local sphere point in link frame (along Z axis)
+                    local_p = np.array([0, 0, offset, 1.0])
+                    # Transform to world frame
+                    global_p = T @ local_p
+                    spheres.append({
+                        'link': link_name,
+                        'center': global_p[:3],
+                        'radius': radius
+                    })
+        return spheres
+
     def check_collision(self, joint_positions: List[float],
-                        check_workspace: bool = True) -> Tuple[bool, str]:
+                        check_workspace: bool = True,
+                        check_self: bool = True) -> Tuple[bool, str]:
         """
         Verilen joint pozisyonlarinda carpisma kontrolu yap.
-
-        Args:
-            joint_positions: List[float] - 6 joint acisi
-            check_workspace: bool - Workspace sinirlari kontrol edilsin mi
-
-        Returns:
-            (bool, str) - (carpisma_var_mi, aciklama)
         """
         if len(joint_positions) != 6:
             return True, "Yanlis joint sayisi"
 
-        current_pose = self._fk.compute_pose(joint_positions)
-        ee_pos = np.array([
-            current_pose.position.x,
-            current_pose.position.y,
-            current_pose.position.z
-        ])
-
+        # End-effector workspace check
         if check_workspace:
+            current_pose = self._fk.compute_pose(joint_positions)
+            ee_pos = np.array([current_pose.position.x, current_pose.position.y, current_pose.position.z])
             ws = self._workspace_limits
             if (ee_pos[0] < ws['x_min'] or ee_pos[0] > ws['x_max'] or
                 ee_pos[1] < ws['y_min'] or ee_pos[1] > ws['y_max'] or
                 ee_pos[2] < ws['z_min'] or ee_pos[2] > ws['z_max']):
                 return True, f"Workspace disi: {ee_pos}"
 
-        for i in range(6):
-            try:
-                partial_pose = self._fk.compute_pose(joint_positions[:i+1])
-                link_pos = np.array([
-                    partial_pose.position.x,
-                    partial_pose.position.y,
-                    partial_pose.position.z
-                ])
+        # Get all link spheres
+        robot_spheres = self._get_link_spheres_global(joint_positions)
 
-                link_name = f'Link_{i+1}' if i < 6 else 'Link_6'
-                if link_name in self.LINK_BOUNDS:
-                    link_box = self.LINK_BOUNDS[link_name]
-                    translated_box = BoundingBox(
-                        link_pos + link_box.min,
-                        link_pos + link_box.max
-                    )
+        # 1. Obstacle collisions
+        for s in robot_spheres:
+            s_obj = Sphere(s['center'], s['radius'])
+            for obs in self._obstacles:
+                if s_obj.intersects_box(obs['box']):
+                    return True, f"Obstacle carpismasi: {s['link']} -> {obs['name']}"
 
-                    for obs in self._obstacles:
-                        if translated_box.intersects(obs['box']):
-                            return True, f"Obstacle carpismasi: {obs['name']}"
-            except:
-                pass
+        # 2. Self collisions
+        if check_self:
+            for i in range(len(robot_spheres)):
+                for j in range(i + 1, len(robot_spheres)):
+                    s1 = robot_spheres[i]
+                    s2 = robot_spheres[j]
+                    
+                    # Skip if same link or adjacent links
+                    if s1['link'] == s2['link']:
+                        continue
+                    if (s1['link'], s2['link']) in self.ADJACENT_PAIRS or \
+                       (s2['link'], s1['link']) in self.ADJACENT_PAIRS:
+                        continue
+
+                    # Sphere-Sphere intersection
+                    dist = np.linalg.norm(s1['center'] - s2['center'])
+                    if dist < (s1['radius'] + s2['radius']):
+                        return True, f"Ozyinelemeli carpisma (Self-collision): {s1['link']} ve {s2['link']}"
 
         return False, "Guvenli"
+
 
     def check_trajectory_collision(self, trajectory: List[List[float]],
                                      check_workspace: bool = True) -> Tuple[bool, int]:

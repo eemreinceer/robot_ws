@@ -49,12 +49,15 @@ class State:
     DETECTING = 'DETECTING'
     CONFIRMING = 'CONFIRMING'
     APPROACHING = 'APPROACHING'
+    HOVERING = 'HOVERING'
+    ADJUSTING_GRIPPER = 'ADJUSTING_GRIPPER'
     DESCENDING = 'DESCENDING'
     GRASPING = 'GRASPING'
     LIFTING = 'LIFTING'
     MOVING_TO_PLACE = 'MOVING_TO_PLACE'
     PLACING = 'PLACING'
     RELEASING = 'RELEASING'
+    RETURNING_HOME = 'RETURNING_HOME'
 
 
 class CoordinatorNode(Node):
@@ -74,8 +77,9 @@ class CoordinatorNode(Node):
         self.declare_parameter('auto_restart', True)
         self.declare_parameter('detection_timeout', 15.0)
         self.declare_parameter('grab_wait_seconds', 0.5)
-        self.declare_parameter('default_grasp_z_offset', 0.06)
-        self.declare_parameter('finger_clearance', 0.02)
+        self.declare_parameter('default_grasp_z_offset', 0.08)
+        self.declare_parameter('ground_plane_z', 0.025)
+        self.declare_parameter('gripper_tip_offset', 0.030)
         self.declare_parameter('approach_z_offset', 0.20)
         self.declare_parameter('descent_velocity_scale', 0.1)
         self.declare_parameter('place_x', 0.60)
@@ -122,6 +126,8 @@ class CoordinatorNode(Node):
         self.gripper_span_pub = self.create_publisher(Float64, '/gripper/target_span', 10)
         # Planner tipi (PTP, LIN)
         self.planner_pub = self.create_publisher(String, '/planner_type', 10)
+        # Isimli hedef (home vb.)
+        self.named_target_pub = self.create_publisher(String, '/named_target', 10)
 
         # --- Durum makinesi ---
         self._state = State.IDLE
@@ -183,6 +189,15 @@ class CoordinatorNode(Node):
         self.planner_pub.publish(planner_msg)
         self.target_pub.publish(pose)
 
+    def _send_home(self):
+        """Robotu home pozisyonuna gonder."""
+        msg = String()
+        msg.data = 'home'
+        self.named_target_pub.publish(msg)
+        self._state = State.RETURNING_HOME
+        self._motion_start_time = self._now()
+        self.get_logger().info('Returning to HOME...')
+
     def _send_gripper_command(self, command: str, target_span: float = None):
         """Gripper komutu yayinla."""
         self.gripper_pub.publish(String(data=command))
@@ -194,7 +209,7 @@ class CoordinatorNode(Node):
     # ------------------------------------------------------------------
 
     def _detection_callback(self, msg: PoseStamped):
-        if self._state not in [State.IDLE, State.DETECTING, State.CONFIRMING]:
+        if self._state not in [State.IDLE, State.DETECTING, State.CONFIRMING, State.HOVERING, State.ADJUSTING_GRIPPER]:
             return
 
         self._last_detection = msg
@@ -241,13 +256,12 @@ class CoordinatorNode(Node):
         avg.pose.position.y = sum_y / n
         # Dinamik z: nesne merkez z'si (vision'dan geldi)
         avg.pose.position.z = self._confirmed_detections[-1].pose.position.z
-        # Gripper tam asagi (nötr orientation - singular durumdan kaçınmak için)
-        # Önceki (0,1,0,0) -90° X rot = singular duruma yol açıyordu
-        # Yeni (0,0,0,1) = nötr/yukarı bakan - IK için daha kolay
+        # Mükemmel dikey tutuş (Y ekseninde tam 180 derece)
+        # Bu, bilek eklemlerindeki (Joint 4,5,6) matematiksel kilitlenmeleri (singularity) azaltır.
         avg.pose.orientation.x = 0.0
-        avg.pose.orientation.y = 0.0
+        avg.pose.orientation.y = 1.0
         avg.pose.orientation.z = 0.0
-        avg.pose.orientation.w = 1.0
+        avg.pose.orientation.w = 0.0
         return avg
 
     def _compute_approach_pose(self, grasp_pose: PoseStamped) -> PoseStamped:
@@ -264,15 +278,14 @@ class CoordinatorNode(Node):
         return approach
 
     def _compute_grasp_z(self) -> float:
-        """Nesne boyutlarina gore kavrama z'si hesapla."""
+        """Nesne boyutlarina gore kavrama z'si hesapla (Link_6 hedef z'si)."""
         if self._object_dimensions is not None:
-            # Nesne merkezi + approach offset (veya yuksekligin yarisi + finger clearance)
             height = self._object_dimensions.z
-            ground_z = self.get_parameter('default_grasp_z_offset').value
-            # Nesne zemin uzerinde: merkez z = ground_z + height/2
-            # Kavrama noktasi: nesne uzerinde, finger clearance kadar yukarida
-            clearance = self.get_parameter('finger_clearance').value
-            return ground_z + height / 2.0 + clearance
+            # Link_6 z = zemin_z + nesne_yuksekligi/2 + gripper_uzantisi
+            # gripper_tip_offset: Link_6'dan parmak ucu merkezine mesafe (~0.03m)
+            ground_z = self.get_parameter('ground_plane_z').value
+            tip_offset = self.get_parameter('gripper_tip_offset').value
+            return ground_z + height / 2.0 + tip_offset
         return self.get_parameter('default_grasp_z_offset').value
 
     def _get_gripper_span(self) -> float:
@@ -291,7 +304,7 @@ class CoordinatorNode(Node):
         # --- DETECTING ---
         if self._state == State.DETECTING:
             if self._elapsed_seconds(self._detection_start_time) > self.get_parameter('detection_timeout').value:
-                self.get_logger().warn('Detection timeout, returning IDLE')
+                self.get_logger().warning('Detection timeout, returning IDLE')
                 self._state = State.IDLE
 
         # --- CONFIRMING ---
@@ -323,9 +336,50 @@ class CoordinatorNode(Node):
         # --- APPROACHING ---
         elif self._state == State.APPROACHING:
             if self._arm_status == 'SUCCEEDED':
-                # Descend: Cartesian LIN ile pre-grasp pozisyonuna in
+                self.get_logger().info('Approach successful. Hovering for fresh IK...')
+                self._state = State.HOVERING
+                self._confirmed_detections = []  # Taze veri icin temizle
+                self._motion_start_time = self._now()
+            elif self._arm_status in ['ABORTED', 'REJECTED']:
+                self.get_logger().error('Approach failed! Returning HOME...')
+                self._send_home()
+            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
+                self.get_logger().error('Approach timeout, returning HOME...')
+                self._send_home()
+
+        # --- HOVERING ---
+        elif self._state == State.HOVERING:
+            # En az 3 yeni tespit veya 2 saniye bekle
+            if len(self._confirmed_detections) >= self.get_parameter('confirmation_count').value or \
+               self._elapsed_seconds(self._motion_start_time) > 2.0:
+                
+                if not self._confirmed_detections:
+                    self.get_logger().warning('Hovering timed out with no detections. Retrying with last known.')
+                    if self._last_detection:
+                        self._confirmed_detections = [self._last_detection]
+                    else:
+                        self.get_logger().error('No detection data! Returning HOME...')
+                        self._send_home()
+                        return
+
+                # Gripper'i nesne boyutuna gore ayarla
+                span = self._get_gripper_span()
+                self._send_gripper_command('open_span', target_span=span)
+                self.get_logger().info(f'Hover finished. Adjusting gripper to {span:.3f}m...')
+                
+                self._state = State.ADJUSTING_GRIPPER
+                self._motion_start_time = self._now()
+
+        # --- ADJUSTING_GRIPPER ---
+        elif self._state == State.ADJUSTING_GRIPPER:
+            # Gripper'in hareket etmesi icin 1.5 saniye bekle
+            if self._elapsed_seconds(self._motion_start_time) > 1.5:
+                self.get_logger().info('Gripper adjusted. Recalculating IK for descent...')
+                
+                # YENI IK HESABI (Recalculate)
                 grasp_pose = self._compute_average_pose()
                 grasp_pose.pose.position.z = self._compute_grasp_z()
+                
                 self.get_logger().info(
                     f'Descending LIN to z={grasp_pose.pose.position.z:.3f}'
                 )
@@ -339,12 +393,6 @@ class CoordinatorNode(Node):
                 self._state = State.DESCENDING
                 self._motion_start_time = self._now()
                 self._descent_retry_count = 0
-            elif self._arm_status in ['ABORTED', 'REJECTED']:
-                self.get_logger().error('Approach failed, returning IDLE')
-                self._state = State.IDLE
-            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Approach timeout, returning IDLE')
-                self._state = State.IDLE
 
         # --- DESCENDING ---
         elif self._state == State.DESCENDING:
@@ -367,27 +415,11 @@ class CoordinatorNode(Node):
                 # Ileride bir timer ile adim adim yapilabilir
                 self._send_gripper_command('close_steps', target_span=span)
             elif self._arm_status in ['ABORTED', 'REJECTED']:
-                self._descent_retry_count += 1
-                if self._descent_retry_count <= 1:
-                    self.get_logger().warn(
-                        'Descent failed with Pilz LIN, retrying with OMPL...'
-                    )
-                    grasp_pose = self._compute_average_pose()
-                    grasp_pose.pose.position.z = self._compute_grasp_z()
-                    self._send_target(
-                        grasp_pose.pose.position.x,
-                        grasp_pose.pose.position.y,
-                        grasp_pose.pose.position.z,
-                        planner_type='ompl/RRTConnectkConfigDefault',
-                        orientation=grasp_pose.pose.orientation,
-                    )
-                    self._motion_start_time = self._now()
-                else:
-                    self.get_logger().error('Descent failed twice, returning IDLE')
-                    self._state = State.IDLE
+                self.get_logger().error('Descent failed! Returning HOME...')
+                self._send_home()
             elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Descent timeout, returning IDLE')
-                self._state = State.IDLE
+                self.get_logger().error('Descent timeout, returning HOME...')
+                self._send_home()
 
         # --- GRASPING ---
         elif self._state == State.GRASPING:
@@ -423,8 +455,8 @@ class CoordinatorNode(Node):
                 self._state = State.MOVING_TO_PLACE
                 self._motion_start_time = self._now()
             elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Lift timeout, returning IDLE')
-                self._state = State.IDLE
+                self.get_logger().error('Lift timeout, returning HOME...')
+                self._send_home()
 
         # --- MOVING_TO_PLACE ---
         elif self._state == State.MOVING_TO_PLACE:
@@ -441,11 +473,11 @@ class CoordinatorNode(Node):
                 self._state = State.PLACING
                 self._motion_start_time = self._now()
             elif self._arm_status in ['ABORTED', 'REJECTED']:
-                self.get_logger().error('Move to place failed, returning IDLE')
-                self._state = State.IDLE
+                self.get_logger().error('Move to place failed, returning HOME...')
+                self._send_home()
             elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Move to place timeout, returning IDLE')
-                self._state = State.IDLE
+                self.get_logger().error('Move to place timeout, returning HOME...')
+                self._send_home()
 
         # --- PLACING ---
         elif self._state == State.PLACING:
@@ -455,8 +487,8 @@ class CoordinatorNode(Node):
                 self._send_gripper_command('open')
                 self.get_logger().info('Releasing object...')
             elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Place timeout, returning IDLE')
-                self._state = State.IDLE
+                self.get_logger().error('Place timeout, returning HOME...')
+                self._send_home()
 
         # --- RELEASING ---
         elif self._state == State.RELEASING:
@@ -467,6 +499,17 @@ class CoordinatorNode(Node):
                 # Nesne ve detection verilerini sifirla
                 self._confirmed_detections = []
                 self._object_dimensions = None
+
+        # --- RETURNING_HOME ---
+        elif self._state == State.RETURNING_HOME:
+            if self._arm_status == 'SUCCEEDED':
+                self.get_logger().info('Back at HOME.')
+                self._state = State.IDLE
+                self._confirmed_detections = []
+                self._object_dimensions = None
+            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
+                self.get_logger().error('Return home timeout, forcing IDLE')
+                self._state = State.IDLE
 
         self._publish_status()
 

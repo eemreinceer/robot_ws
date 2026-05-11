@@ -23,14 +23,13 @@ from typing import List, Tuple
 class TrajectoryPlanner:
     def __init__(self):
         self._waypoint_resolution = 0.01
-        # Joint limits from URDF: [lower, upper] for each joint
-        # Joint_1 to Joint_6
+        # Joint limits — must match URDF and joint_limits.yaml (all ±3.14)
         self._joint_limits = [
             [-3.14, 3.14],  # Joint_1
-            [-1.57, 1.57],  # Joint_2
-            [-1.57, 1.57],  # Joint_3
+            [-3.14, 3.14],  # Joint_2
+            [-3.14, 3.14],  # Joint_3
             [-3.14, 3.14],  # Joint_4
-            [-1.57, 1.57],  # Joint_5
+            [-3.14, 3.14],  # Joint_5
             [-3.14, 3.14]   # Joint_6
         ]
         
@@ -54,6 +53,7 @@ class TrajectoryPlanner:
             3.0,  # Joint_5
             5.0   # Joint_6
         ]
+        self.last_scaled_duration: float = 0.0
 
     def _check_joint_limits(self, joint_positions: List[float], point_name: str = "point"):
         """Check if joint positions are within limits."""
@@ -182,10 +182,12 @@ class TrajectoryPlanner:
             
         # If we're within limits, no scaling needed
         if max_ratio <= 1.0:
+            self.last_scaled_duration = duration
             return trajectory, duration
-            
+
         # Scale duration by the maximum ratio to bring all within limits
         scaled_duration = duration * max_ratio
+        self.last_scaled_duration = scaled_duration
         return trajectory, scaled_duration
 
     def plan_cubic_bezier(self, start: List[float], end: List[float],
@@ -237,11 +239,8 @@ class TrajectoryPlanner:
             clamped_point = self._clamp_to_joint_limits(point)
             trajectory.append(clamped_point.tolist())
 
-        # Scale trajectory to meet velocity and acceleration limits
-        scaled_trajectory, scaled_duration = self._scale_trajectory_for_limits(trajectory, duration)
-        # Note: We keep the original waypoints but conceptually they would be executed over scaled_duration
-        # For this implementation, we return the geometric path as timing is handled by the executor
-        
+        # Hiz/ivme limitlerini kontrol et; scaled_duration last_scaled_duration'da saklanir
+        self._scale_trajectory_for_limits(trajectory, duration)
         return trajectory
 
     def plan_quintic_bezier(self, start: List[float], end: List[float],
@@ -293,11 +292,8 @@ class TrajectoryPlanner:
             clamped_point = self._clamp_to_joint_limits(point)
             trajectory.append(clamped_point.tolist())
 
-        # Scale trajectory to meet velocity and acceleration limits
-        scaled_trajectory, scaled_duration = self._scale_trajectory_for_limits(trajectory, duration)
-        # Note: We keep the original waypoints but conceptually they would be executed over scaled_duration
-        # For this implementation, we return the geometric path as timing is handled by the executor
-        
+        # Hiz/ivme limitlerini kontrol et; scaled_duration last_scaled_duration'da saklanir
+        self._scale_trajectory_for_limits(trajectory, duration)
         return trajectory
 
     def plan_linear(self, start: List[float], end: List[float],
@@ -332,11 +328,8 @@ class TrajectoryPlanner:
             clamped_point = self._clamp_to_joint_limits(point)
             trajectory.append(clamped_point.tolist())
 
-        # Scale trajectory to meet velocity and acceleration limits
-        scaled_trajectory, scaled_duration = self._scale_trajectory_for_limits(trajectory, duration)
-        # Note: We keep the original waypoints but conceptually they would be executed over scaled_duration
-        # For this implementation, we return the geometric path as timing is handled by the executor
-        
+        # Hiz/ivme limitlerini kontrol et; scaled_duration last_scaled_duration'da saklanir
+        self._scale_trajectory_for_limits(trajectory, duration)
         return trajectory
 
     def plan_minimum_jerk(self, start: List[float], end: List[float],
@@ -377,11 +370,8 @@ class TrajectoryPlanner:
             clamped_point = self._clamp_to_joint_limits(point)
             trajectory.append(clamped_point.tolist())
 
-        # Scale trajectory to meet velocity and acceleration limits
-        scaled_trajectory, scaled_duration = self._scale_trajectory_for_limits(trajectory, duration)
-        # Note: We keep the original waypoints but conceptually they would be executed over scaled_duration
-        # For this implementation, we return the geometric path as timing is handled by the executor
-        
+        # Hiz/ivme limitlerini kontrol et; scaled_duration last_scaled_duration'da saklanir
+        self._scale_trajectory_for_limits(trajectory, duration)
         return trajectory
 
     def compute_trajectory_velocities(self, trajectory: List[List[float]],
