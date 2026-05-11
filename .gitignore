@@ -25,3 +25,5 @@ package-lock.json
 *.sdf.bak
 *.launch.py.bak
 *_debug.yamlopencode.json
+simulation_log.txt
+scratch/
