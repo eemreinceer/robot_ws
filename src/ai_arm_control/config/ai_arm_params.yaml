@@ -73,20 +73,20 @@ coordinator_node:
     confirmation_tolerance: 0.15
     detection_timeout: 15.0
     # Cartesian approach & descent
-    approach_z_offset: 0.15        # Nesne uzerinden 15cm yukari hover (IK için daha kolay pozisyon)
+    approach_z_offset: 0.20        # Nesne uzerinden 20cm yukari hover
     descent_velocity_scale: 0.1   # Cartesian iniste %10 hiz
     grab_wait_seconds: 0.5
     cooldown_seconds: 3.0
     auto_restart: true
     # Dinamik grasp: nesne yuksekligine gore ayarlanir
-    # grasp_z_offset = object_height / 2 + finger_clearance
-    # Artirilmis: 0.15m (pratik erisim için)
-    default_grasp_z_offset: 0.15
-    finger_clearance: 0.03       # 3cm parmak alti bosluk
+    # grasp_z (Link_6) = ground_plane_z + height/2 + gripper_tip_offset
+    default_grasp_z_offset: 0.08  # fallback (nesne boyutu alinamazsa)
+    ground_plane_z: 0.025         # kutunun oturduğu zemin z (vision_node ile tutarli)
+    gripper_tip_offset: 0.030     # Link_6'dan parmak ucu merkezine mesafe (grasp konfigurasyonunda)
     # Place pozisyonu
-    place_x: 0.60
+    place_x: 0.40
     place_y: -0.20
-    place_z: 0.25
+    place_z: 0.15
     motion_timeout: 20.0
     # Gripper adaptasyonu
     safety_margin_m: 0.005         # 5mm guvenlik payi

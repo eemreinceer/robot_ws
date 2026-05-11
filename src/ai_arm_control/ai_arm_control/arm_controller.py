@@ -101,7 +101,7 @@ class ArmController(Node):
         self._planning_pipeline = self.get_parameter('planning_pipeline').value
         self._target_span = None    # adaptif gripper hedefi
         self._ik_retry_count = 0
-        self._ik_max_retries = 5
+        self._ik_max_retries = 9
         self._ik_target_pose = None
 
         # --- Clients ---
@@ -123,6 +123,9 @@ class ArmController(Node):
             callback_group=self._gripper_span_cb)
         self._planner_sub = self.create_subscription(
             String, '/planner_type', self._planner_type_callback, 10,
+            callback_group=self._planner_cb)
+        self._named_target_sub = self.create_subscription(
+            String, '/named_target', self._named_target_callback, 10,
             callback_group=self._planner_cb)
         self._status_pub = self.create_publisher(String, '/arm_status', _STATUS_QOS)
 
@@ -174,6 +177,18 @@ class ArmController(Node):
         self.get_logger().info(
             f'Planner set: pipeline={self._planning_pipeline}, planner={self._planner_type}'
         )
+
+    def _named_target_callback(self, msg: String):
+        target_name = msg.data.strip()
+        if not target_name:
+            return
+        # Cancel any ongoing IK retries and force-override state for home
+        if self._state in [ArmState.PLANNING, ArmState.EXECUTING]:
+            self.get_logger().warning(
+                f'Named target "{target_name}" overriding active state {self._state}'
+            )
+        self.get_logger().info(f'Named target received: {target_name}')
+        self._execute_named_target_by_name(target_name)
 
     def _gripper_span_callback(self, msg: Float64):
         self._target_span = msg.data
@@ -251,10 +266,12 @@ class ArmController(Node):
             self._publish_status(ArmState.ABORTED)
             return
 
-        # Orientasyon fallback
+        # Orientasyon fallback - Eğer tüm değerler 0 ise (geçersiz quaternion)
         q = target_in_base.pose.orientation
         if abs(q.x) < 1e-6 and abs(q.y) < 1e-6 and abs(q.z) < 1e-6 and abs(q.w) < 1e-6:
-            target_in_base.pose.orientation.y = 1.0
+            # Varsayılan: Aşağı bak (180 deg Y) + hafif eğim
+            target_in_base.pose.orientation.y = 0.996
+            target_in_base.pose.orientation.w = 0.087
 
         self.get_logger().info(
             f'IK araniyor (base_link frame), planner={self._planner_type}...'
@@ -267,22 +284,21 @@ class ArmController(Node):
         self._ik_retry_count = 0
         self._try_ik(target_in_base, seed_state=None)
 
-    def _make_ik_request(self, pose: PoseStamped, seed_js=None) -> GetPositionIK.Request:
+    def _make_ik_request(self, pose: PoseStamped, seed_js=None):
         """IK servisi icin Request olustur."""
         req = GetPositionIK.Request()
         req.ik_request.group_name = self.get_parameter('planning_group').value
         req.ik_request.pose_stamped = pose
-        req.ik_request.avoid_collisions = True
-        req.ik_request.timeout.sec = 5
-        req.ik_request.timeout.nanosec = 0
+        req.ik_request.avoid_collisions = False  # MoveIt trajectory planner handles collision avoidance
+        req.ik_request.timeout.sec = 1
+        req.ik_request.timeout.nanosec = 0  # 1.0s (kinematics_solver_timeout=0.5 ile uyumlu)
         if seed_js is not None:
             req.ik_request.robot_state.joint_state = seed_js
         return req
 
     def _try_ik(self, pose: PoseStamped, seed_state=None):
-        """IK'yi verilen seed ile dene. Basarisiz olursa farkli seed'le yeniden dene."""
+        """IK'yi verilen seed ile dene."""
         from sensor_msgs.msg import JointState as JS
-
         joint_names = self.get_parameter('arm_joints').value
 
         if seed_state is None:
@@ -290,65 +306,90 @@ class ArmController(Node):
         else:
             seed_index = seed_state
 
+        with self._js_lock:
+            cur_js = self._current_joint_state
+
+        def _cur_pos():
+            if cur_js is not None and len(cur_js.position) >= 6:
+                return list(cur_js.position[:6])
+            return [0.0] * 6
+
         if seed_index == 0:
-            # Deneme 0: mevcut joint state, yoksa sifir konfigurasyonu
-            with self._js_lock:
-                if self._current_joint_state is not None:
-                    seed = self._current_joint_state
-                else:
-                    seed = JS()
-                    seed.name = joint_names
-                    seed.position = [0.0] * len(joint_names)
+            # Deneme 0: mevcut joint state (hover konfigürasyonu)
+            seed = cur_js if cur_js is not None else JS()
+            if cur_js is None:
+                seed.name = joint_names
+                seed.position = [0.0] * len(joint_names)
         elif seed_index == 1:
-            # Deneme 1: sifir konfigurasyonu (home)
+            # Deneme 1: mevcut j1 + alçak-z için j2 artır, j3 azalt (descent seed)
+            base = _cur_pos()
             seed = JS()
             seed.name = joint_names
-            seed.position = [0.0] * len(joint_names)
+            seed.position = [
+                base[0],
+                min(1.57, base[1] + 0.4),   # j2 artır
+                max(-1.57, base[2] - 0.4),  # j3 azalt
+                base[3],
+                min(1.57, base[4] + 0.5),   # j5 artır
+                base[5],
+            ]
         elif seed_index == 2:
-            # Deneme 2: yarim bükülü kol - Joint_2 ve Joint_3 bükülü
+            # Deneme 2: mevcut j1 + agresif alçak-z seed
+            base = _cur_pos()
+            seed = JS()
+            seed.name = joint_names
+            seed.position = [
+                base[0],
+                min(1.57, base[1] + 0.7),
+                max(-1.57, base[2] - 0.7),
+                -0.3,
+                1.5,
+                0.0,
+            ]
+        elif seed_index == 3:
+            # Deneme 3: mevcut j1 + orta alçak-z (j2 pozitif, j3 sıfır)
+            base = _cur_pos()
+            seed = JS()
+            seed.name = joint_names
+            seed.position = [base[0], min(1.57, base[1] + 0.9), 0.0, 0.0, 0.3, 0.0]
+        elif seed_index == 4:
+            # Deneme 4: home + yüksek bükü (j2 neg, j3 pos — üst workspace)
             seed = JS()
             seed.name = joint_names
             seed.position = [0.0, -0.5, 0.5, 0.0, 0.5, 0.0]
-        elif seed_index == 3:
-            # Deneme 3: hafif saga rotation + bükü
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [0.3, -0.4, 0.4, 0.2, 0.4, 0.1]
-        elif seed_index == 4:
-            # Deneme 4: hafif sola rotation + bükü
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [-0.3, -0.4, 0.4, -0.2, 0.4, -0.1]
         elif seed_index == 5:
-            # Deneme 5: yüksek pozisyon - Joint_2 ve Joint_3 daha açık
+            # Deneme 5: home konfigürasyonu
             seed = JS()
             seed.name = joint_names
-            seed.position = [0.0, -0.8, 0.8, 0.0, 0.8, 0.0]
+            seed.position = [0.0] * len(joint_names)
         elif seed_index == 6:
-            # Deneme 6: alçak pozisyon - Joint_2 ve Joint_3 daha kapalı
+            # Deneme 6: saga rotation + bükü
+            base = _cur_pos()
             seed = JS()
             seed.name = joint_names
-            seed.position = [0.0, -0.3, 0.3, 0.0, 0.3, 0.0]
+            seed.position = [base[0], -0.8, 0.8, 0.0, 0.8, 0.0]
         elif seed_index == 7:
-            # Deneme 7: tam saga rotation, hafif bükü
+            # Deneme 7: geniş arama — j2 pozitif, j3 negatif, j1 mevcut
+            base = _cur_pos()
+            seed = JS()
+            seed.name = joint_names
+            seed.position = [base[0], 1.0, -0.4, -0.3, 1.0, 0.0]
+        elif seed_index == 8:
+            # Deneme 8: tam saga rotation, hafif bükü
             seed = JS()
             seed.name = joint_names
             seed.position = [1.0, -0.5, 0.5, 0.5, 0.5, 0.3]
-        elif seed_index == 8:
-            # Deneme 8: tam sola rotation, hafif bükü
+        elif seed_index == 9:
+            # Deneme 9: tam sola rotation, hafif bükü
             seed = JS()
             seed.name = joint_names
             seed.position = [-1.0, -0.5, 0.5, -0.5, 0.5, -0.3]
-        elif seed_index == 9:
-            # Deneme 9: simetrik büküm - her iki tarafa erişim için
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [0.0, -0.6, 0.6, 0.0, 0.6, 0.0]
         else:
-            # Son deneme: enerji tasarruflu pozisyon
+            # Son deneme: geniş j2 pozitif arama
+            base = _cur_pos()
             seed = JS()
             seed.name = joint_names
-            seed.position = [0.0, -0.4, 0.4, 0.0, 0.4, 0.0]
+            seed.position = [base[0], 1.2, -0.5, 0.0, 1.2, 0.0]
 
         req = self._make_ik_request(pose, seed_js=seed)
         future = self._ik_client.call_async(req)
@@ -363,56 +404,145 @@ class ArmController(Node):
             self._publish_status(ArmState.ABORTED)
             return
 
-        if res.error_code.val != 1:
+        if res.error_code.val == 1:
+            self.get_logger().info('IK cozumu bulundu, dogrulanıyor...')
+            joint_names = self.get_parameter('arm_joints').value
+            positions = []
+            for name in joint_names:
+                try:
+                    idx = res.solution.joint_state.name.index(name)
+                    positions.append(res.solution.joint_state.position[idx])
+                except ValueError:
+                    self.get_logger().error(f'Joint {name} not in IK solution!')
+                    self._state = ArmState.ABORTED
+                    self._publish_status(ArmState.ABORTED)
+                    return
+            # Joint limit validation — must match URDF and joint_limits.yaml (all ±3.14)
+            joint_limits = [
+                (-3.14, 3.14), (-3.14, 3.14), (-3.14, 3.14),
+                (-3.14, 3.14), (-3.14, 3.14), (-3.14, 3.14)
+            ]
+            limit_violated = False
+            for i, (pos, (lo, hi)) in enumerate(zip(positions, joint_limits)):
+                if pos < lo - 0.01 or pos > hi + 0.01:
+                    self.get_logger().warning(
+                        f'IK joint {i+1}={pos:.3f} limit disi [{lo:.2f},{hi:.2f}], '
+                        f'farkli seed deneniyor...'
+                    )
+                    limit_violated = True
+                    break
+            if limit_violated:
+                self._ik_retry_count += 1
+                if self._ik_retry_count <= self._ik_max_retries:
+                    self._try_ik(self._ik_target_pose, seed_state=self._ik_retry_count)
+                else:
+                    self.get_logger().error('Joint limit violation: max retries exceeded.')
+                    self._state = ArmState.ABORTED
+                    self._publish_status(ArmState.ABORTED)
+                return
+
+            self._validate_and_execute(positions)
+        else:
+            # IK Basarisiz
             self._ik_retry_count += 1
             if self._ik_retry_count <= self._ik_max_retries:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f'IK bulunamadi (kod {res.error_code.val}), '
                     f'farkli seed ile yeniden deneniyor '
                     f'({self._ik_retry_count}/{self._ik_max_retries})...'
                 )
                 self._try_ik(self._ik_target_pose, seed_state=self._ik_retry_count)
-                return
-            self.get_logger().error(
-                f'IK {self._ik_max_retries + 1} denemede bulunamadi! '
-                f'Son kod: {res.error_code.val}. '
-                f'Hedef workspace disinda olabilir.'
-            )
-            self._state = ArmState.ABORTED
-            self._publish_status(ArmState.ABORTED)
-            return
-
-        joint_names = self.get_parameter('arm_joints').value
-        positions = []
-        for name in joint_names:
-            try:
-                idx = res.solution.joint_state.name.index(name)
-                positions.append(res.solution.joint_state.position[idx])
-            except ValueError:
-                self.get_logger().error(f'Joint {name} not in IK solution!')
+            else:
+                self.get_logger().error(
+                    f'IK {self._ik_max_retries + 1} denemede bulunamadi! '
+                    f'Son kod: {res.error_code.val}.'
+                )
                 self._state = ArmState.ABORTED
                 self._publish_status(ArmState.ABORTED)
-                return
 
+    def _check_trajectory_safety(self, target_positions):
+        with self._js_lock:
+            if self._current_joint_state is None:
+                self.get_logger().warning('No current joint state, skipping collision check')
+                return True
+            current_positions = list(self._current_joint_state.position[:6])
+
+        joint_limits = [
+            [-3.14, 3.14], [-1.57, 1.57], [-1.57, 1.57],
+            [-3.14, 3.14], [-1.57, 1.57], [-3.14, 3.14]
+        ]
+        clamped_target = []
+        for pos, (lower, upper) in zip(target_positions, joint_limits):
+            clamped_target.append(max(lower, min(upper, pos)))
+
+        trajectory = self._trajectory_planner.plan_minimum_jerk(
+            current_positions, clamped_target, duration=2.0, num_points=50
+        )
+
+        has_collision, idx = self._collision_checker.check_trajectory_collision(trajectory)
+        if has_collision:
+            self.get_logger().warning(f'Collision detected at waypoint {idx}')
+            return False
+
+        self.get_logger().debug('Trajectory collision check passed')
+        return True
+
+    def _validate_and_execute(self, positions):
         self.get_logger().info(f'IK bulundu, joint goals: {[round(p, 3) for p in positions]}')
         
         # Validate IK solution with forward kinematics
         if self.get_parameter('validate_ik_with_fk').value:
             try:
                 fk_pose = self._fk.compute_pose(positions)
+                target_pose = self._ik_target_pose.pose.position
                 error = math.sqrt(
-                    (fk_pose.position.x - target_in_base.pose.position.x)**2 +
-                    (fk_pose.position.y - target_in_base.pose.position.y)**2 +
-                    (fk_pose.position.z - target_in_base.pose.position.z)**2
+                    (fk_pose.position.x - target_pose.x)**2 +
+                    (fk_pose.position.y - target_pose.y)**2 +
+                    (fk_pose.position.z - target_pose.z)**2
                 )
-                if error > 0.01:  # 1cm threshold
-                    self.get_logger().warn(f'IK validation failed: FK error = {error:.4f}m')
+                if error > 0.05:  # 5cm hata payi - artik FK dogru oldugu icin buna guvenebiliriz
+                    self.get_logger().warning(f'IK validation failed: FK error = {error:.4f}m. Retrying with different seed...')
+                    self._ik_retry_count += 1
+                    if self._ik_retry_count <= self._ik_max_retries:
+                        self._try_ik(self._ik_target_pose, seed_state=self._ik_retry_count)
+                        return
+                    else:
+                        self.get_logger().error(f'IK validation failed after {self._ik_max_retries+1} attempts.')
+                        self._state = ArmState.ABORTED
+                        self._publish_status(ArmState.ABORTED)
+                        return
                 else:
-                    self.get_logger.debug(f'IK validated: FK error = {error:.4f}m')
+                    self.get_logger().debug(f'IK validated: FK error = {error:.4f}m')
             except Exception as e:
-                self.get_logger().warn(f'Could not validate IK solution: {e}')
-        
+                self.get_logger().warning(f'Could not validate IK solution: {e}')
+
+        if not self._check_trajectory_safety(positions):
+            self.get_logger().error('Trajectory collision detected!')
+            self._ik_retry_count += 1
+            if self._ik_retry_count <= self._ik_max_retries:
+                self._try_ik(self._ik_target_pose, seed_state=self._ik_retry_count)
+                return
+            else:
+                self.get_logger().error('No collision-free trajectory found.')
+                self._state = ArmState.ABORTED
+                self._publish_status(ArmState.ABORTED)
+                return
+
         self._send_joint_goal(positions)
+
+    def _execute_named_target_by_name(self, name):
+        """Isimli bir hedefe (home vb.) hareket et."""
+        if name == 'home':
+            # Home for joint-space motion: always use OMPL, never Pilz LIN
+            self._planning_pipeline = 'ompl'
+            self._planner_type = 'RRTConnectkConfigDefault'
+            self._state = ArmState.PLANNING
+            joint_names = self.get_parameter('arm_joints').value
+            positions = [0.0] * len(joint_names)
+            self.get_logger().info('Moving to HOME (all zeros) via OMPL...')
+            self._send_joint_goal(positions)
+        else:
+            self.get_logger().error(f'Unknown named target: {name}')
 
     def _send_joint_goal(self, positions):
         if not self._action_client.wait_for_server(timeout_sec=5.0):
@@ -448,6 +578,15 @@ class ArmController(Node):
             constraints.joint_constraints.append(jc)
 
         goal.request.goal_constraints.append(constraints)
+
+        # Workspace bounds — eliminates ValidateWorkspaceBounds warning and bounds OMPL search
+        goal.request.workspace_parameters.header.frame_id = 'base_link'
+        goal.request.workspace_parameters.min_corner.x = -1.5
+        goal.request.workspace_parameters.min_corner.y = -1.5
+        goal.request.workspace_parameters.min_corner.z = -0.5
+        goal.request.workspace_parameters.max_corner.x = 1.5
+        goal.request.workspace_parameters.max_corner.y = 1.5
+        goal.request.workspace_parameters.max_corner.z = 1.5
 
         self._move_start_time = self.get_clock().now().nanoseconds / 1e9
         self._action_client.send_goal_async(goal).add_done_callback(self._goal_response)

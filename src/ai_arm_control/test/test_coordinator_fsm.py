@@ -70,8 +70,17 @@ class TestCoordinatorFSMv2:
 
     def _reach_descending(self):
         self._reach_approaching()
+        # APPROACHING -> HOVERING
         self.node._arm_status_callback(String(data="SUCCEEDED"))
         self.node._state_machine_tick()
+        assert self.node._state == State.HOVERING
+        # HOVERING -> ADJUSTING_GRIPPER (2s elapsed timeout)
+        self.node._motion_start_time = Time(nanoseconds=0, clock_type=ClockType.ROS_TIME)
+        self._advance_time_and_tick(3.0)
+        assert self.node._state == State.ADJUSTING_GRIPPER
+        # ADJUSTING_GRIPPER -> DESCENDING (1.5s elapsed timeout)
+        self.node._motion_start_time = Time(nanoseconds=0, clock_type=ClockType.ROS_TIME)
+        self._advance_time_and_tick(2.0)
         assert self.node._state == State.DESCENDING
 
     def _reach_grasping(self):
@@ -139,9 +148,17 @@ class TestCoordinatorFSMv2:
         assert self.target_poses[-1].pose.position.z == pytest.approx(approach_z, abs=1e-3)
 
     def test_approaching_to_descending(self):
+        # APPROACHING SUCCEEDED -> HOVERING (ara durum)
         self._reach_approaching()
         self.node._arm_status_callback(String(data="SUCCEEDED"))
         self.node._state_machine_tick()
+        assert self.node._state == State.HOVERING
+        # HOVERING -> ADJUSTING_GRIPPER -> DESCENDING (full path)
+        self.node._motion_start_time = Time(nanoseconds=0, clock_type=ClockType.ROS_TIME)
+        self._advance_time_and_tick(3.0)
+        assert self.node._state == State.ADJUSTING_GRIPPER
+        self.node._motion_start_time = Time(nanoseconds=0, clock_type=ClockType.ROS_TIME)
+        self._advance_time_and_tick(2.0)
         assert self.node._state == State.DESCENDING
         # LIN planner kullanilmali
         assert len(self.planner_msgs) >= 1
@@ -219,8 +236,8 @@ class TestCoordinatorFSMv2:
         """Nesne boyutlari dinamik olarak kullanilmali"""
         self.node._object_dimensions = Vector3(x=0.05, y=0.05, z=0.05)
         grasp_z = self.node._compute_grasp_z()
-        # default_grasp_z_offset=0.06 + height/2=0.025 + clearance=0.02 = 0.105
-        assert grasp_z == pytest.approx(0.105, abs=1e-3)
+        # ground_plane_z=0.025 + height/2=0.025 + gripper_tip_offset=0.030 = 0.080
+        assert grasp_z == pytest.approx(0.080, abs=1e-3)
 
     # ------------------------------------------------------------------
     # Error / timeout transitions
@@ -233,7 +250,7 @@ class TestCoordinatorFSMv2:
         ])
         self.node._motion_start_time = Time(nanoseconds=0, clock_type=ClockType.ROS_TIME)
         self._advance_time_and_tick(10.0)
-        assert self.node._state == State.IDLE
+        assert self.node._state == State.RETURNING_HOME
 
     def test_descent_timeout(self):
         self._reach_descending()
@@ -244,7 +261,7 @@ class TestCoordinatorFSMv2:
         self.node._arm_status = "EXECUTING"
         self.node._motion_start_time = Time(nanoseconds=0, clock_type=ClockType.ROS_TIME)
         self._advance_time_and_tick(10.0)
-        assert self.node._state == State.IDLE
+        assert self.node._state == State.RETURNING_HOME
 
     def test_object_disappearance_during_detection_timeout(self):
         """Mock sensor error: object vanishes before enough confirmations."""
