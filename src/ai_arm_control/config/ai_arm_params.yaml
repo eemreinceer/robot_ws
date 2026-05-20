@@ -9,16 +9,14 @@ arm_controller_node:
     base_frame: "world"
     target_frame: "base_link"
     planning_time: 5.0
-    # Daha yavas ve kararli hareketler
     velocity_scaling: 0.3
-    acceleration_scaling: 0.3
-    target_frame: "base_link"
+    acceleration_scaling: 0.1
     gripper_joint_name: "Gripper_joint1"
     arm_joints: ["Joint_1", "Joint_2", "Joint_3", "Joint_4", "Joint_5", "Joint_6"]
-    # Pilz Cartesian pipeline
     planning_pipeline: "pilz_industrial_motion_planner"
-    # LIN modu varsayilan
     planner_id: "LIN"
+    ik_fk_tolerance_m: 0.02
+    ik_avoid_collisions: true
 
 # ---- Vision Node Parametreleri ----
 vision_node:
@@ -55,15 +53,16 @@ vision_node:
     # "opencv_contour" = Gercek kamera (ileride)
     object_detection_method: "gz_model"
 
-    # gz model polling
+    # gz model polling (scene/info + fallback gz model -p)
     model_name: "true_red_box"
+    model_link_name: "link"
     world_name: "empty"
     poll_rate_hz: 1.0
     gz_call_timeout_sec: 3.0
     falling_z_threshold: 0.15
     workspace_x_min: 0.10
-    workspace_x_max: 0.35
-    workspace_y_abs_max: 0.20
+    workspace_x_max: 0.60
+    workspace_y_abs_max: 0.40
 
 # ---- Coordinator Node Parametreleri ----
 coordinator_node:
@@ -76,25 +75,35 @@ coordinator_node:
     approach_z_offset: 0.20        # Nesne uzerinden 20cm yukari hover
     descent_velocity_scale: 0.1   # Cartesian iniste %10 hiz
     grab_wait_seconds: 0.5
+    hover_wait_seconds: 3.0
+    gripper_adjust_seconds: 2.0
+    gripper_grasp_seconds: 6.0
     cooldown_seconds: 3.0
     auto_restart: true
+    stop_after_lift: false
+    return_home_with_box: true
     # Dinamik grasp: nesne yuksekligine gore ayarlanir
     # grasp_z (Link_6) = ground_plane_z + height/2 + gripper_tip_offset
     default_grasp_z_offset: 0.08  # fallback (nesne boyutu alinamazsa)
+    grasp_height_fraction: 0.30   # 0.50=merkez, 0.30=merkezin %20 altı (yerden %30)
     ground_plane_z: 0.025         # kutunun oturduğu zemin z (vision_node ile tutarli)
-    gripper_tip_offset: 0.030     # Link_6'dan parmak ucu merkezine mesafe (grasp konfigurasyonunda)
+    gripper_tip_offset: 0.132     # Link_6'dan parmak temas dilimine mesafe (URDF/STL ile dogrulandi)
     # Place pozisyonu
     place_x: 0.40
     place_y: -0.20
-    place_z: 0.15
+    place_z: 0.15       # hover height above place target (MOVING_TO_PLACE)
+    place_drop_z: 0.05  # final descent height for object release (PLACING)
     motion_timeout: 20.0
     # Gripper adaptasyonu
-    safety_margin_m: 0.005         # 5mm guvenlik payi
+    safety_margin_m: 0.020         # hover açıklığı = kutu genişliği + 20mm
+    grip_compression_ratio: 0.10   # grasp_span = kutu_genisligi * (1 - oran); 0.10 => 5cm kutu icin 45mm
+    gripper_grasp_span_m: -1.0     # -1 = oran modunu kullan (sabit deger > 0 ise o kullanilir)
     gripper_finger_length: 0.065   # 6.5cm
     gripper_base_offset: 0.025    # 2.5cm
     # Adimli kavrama
     gripper_close_steps: 5
     gripper_step_delay_sec: 0.3
+    retreat_z_offset: 0.12
 
 # ---- Planning Scene Manager Parametreleri ----
 planning_scene_manager:
