@@ -7,7 +7,7 @@ package_name = 'ai_arm_control'
 setup(
     name=package_name,
     version='0.1.0',
-    packages=[package_name],
+    packages=find_packages(exclude=['test']),
     data_files=[
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
@@ -33,6 +33,13 @@ setup(
             'coordinator_node = ai_arm_control.coordinator_node:main',
             'planning_scene_manager = ai_arm_control.planning_scene_manager:main',
             'position_error_node = ai_arm_control.position_error_node:main',
+            'red_box_grasp_validation = ai_arm_control.grasp_validation:main',
+            'move_to_pose_server = ai_arm_control.actions.move_to_pose_server:main',
+            'move_cartesian_relative_server = ai_arm_control.actions.move_cartesian_relative_server:main',
+            'move_to_named_target_server = ai_arm_control.actions.move_to_named_target_server:main',
+            'set_gripper_span_server = ai_arm_control.actions.set_gripper_span_server:main',
+            'attach_object_server = ai_arm_control.actions.attach_object_server:main',
+            'detach_object_server = ai_arm_control.actions.detach_object_server:main',
         ],
     },
 )
