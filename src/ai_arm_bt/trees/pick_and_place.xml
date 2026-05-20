@@ -1,0 +1,47 @@
+<root BTCPP_format="4" main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <Sequence name="PickAndPlace">
+      <Fallback>
+        <DetectObject detection_topic="/detected_object" timeout_sec="15.0"
+                      output_pose="{object_pose}"/>
+        <SubTree ID="RecoverySafe"/>
+      </Fallback>
+      <SubTree ID="Pick" object_pose="{object_pose}"/>
+      <SubTree ID="Place" object_pose="{object_pose}"/>
+      <MoveToNamedTarget action_name="move_to_named_target" target_name="home"/>
+    </Sequence>
+  </BehaviorTree>
+
+  <BehaviorTree ID="Pick">
+    <Sequence>
+      <MoveToPose action_name="move_to_pose" planner_id="PTP"/>
+      <SetGripperSpan action_name="set_gripper_span" span="0.08"/>
+      <MoveCartesianRelative action_name="move_cartesian_relative"
+                             delta_x="0.0" delta_y="0.0" delta_z="-0.15"/>
+      <SetGripperSpan action_name="set_gripper_span" span="0.04"/>
+      <AttachObject action_name="attach_object" object_id="grasped_box" link_name="Link_6"/>
+      <MoveCartesianRelative action_name="move_cartesian_relative"
+                             delta_x="0.0" delta_y="0.0" delta_z="0.12"/>
+    </Sequence>
+  </BehaviorTree>
+
+  <BehaviorTree ID="Place">
+    <Sequence>
+      <MoveToPose action_name="move_to_pose" planner_id="PTP"/>
+      <MoveCartesianRelative action_name="move_cartesian_relative"
+                             delta_x="0.0" delta_y="0.0" delta_z="-0.10"/>
+      <DetachObject action_name="detach_object" object_id="grasped_box"/>
+      <SetGripperSpan action_name="set_gripper_span" span="0.08"/>
+      <MoveCartesianRelative action_name="move_cartesian_relative"
+                             delta_x="0.0" delta_y="0.0" delta_z="0.12"/>
+    </Sequence>
+  </BehaviorTree>
+
+  <BehaviorTree ID="RecoverySafe">
+    <Sequence>
+      <DetachObject action_name="detach_object" object_id="grasped_box"/>
+      <SetGripperSpan action_name="set_gripper_span" span="0.08"/>
+      <MoveToNamedTarget action_name="move_to_named_target" target_name="home"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

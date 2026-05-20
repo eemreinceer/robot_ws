@@ -1,0 +1,9 @@
+<root BTCPP_format="4" main_tree_to_execute="RecoverySafe">
+  <BehaviorTree ID="RecoverySafe">
+    <Sequence>
+      <DetachObject action_name="detach_object" object_id="grasped_box"/>
+      <SetGripperSpan action_name="set_gripper_span" span="0.08"/>
+      <MoveToNamedTarget action_name="move_to_named_target" target_name="home"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

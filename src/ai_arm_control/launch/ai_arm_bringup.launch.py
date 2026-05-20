@@ -13,6 +13,7 @@ Not: Bu launch dosyası, simülasyonun (gazebo_sim.launch.py)
 import os
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -35,6 +36,11 @@ def generate_launch_description():
             'launch_camera_bridge',
             default_value='true',
             description='Gazebo kamera bridge başlatılsın mı?'
+        ),
+        DeclareLaunchArgument(
+            'use_bt',
+            default_value='false',
+            description='BT executor kullan (true=bt_executor, false=coordinator_node)'
         ),
     ]
 
@@ -96,13 +102,24 @@ def generate_launch_description():
         parameters=[{'use_sim_time': True, 'ground_plane_z': 0.0}],
     )
 
-    # ---- Coordinator Node ----
+    # ---- Coordinator Node (legacy, devre disi use_bt:=true ile) ----
     coordinator_node = Node(
         package='ai_arm_control',
         executable='coordinator_node',
         name='coordinator_node',
         output='screen',
         parameters=[params_file],
+        condition=UnlessCondition(LaunchConfiguration('use_bt')),
+    )
+
+    # ---- BT Executor (use_bt:=true ile aktif) ----
+    bt_executor_node = Node(
+        package='ai_arm_bt',
+        executable='bt_executor',
+        name='bt_executor',
+        output='screen',
+        parameters=[{'use_sim_time': True}],
+        condition=IfCondition(LaunchConfiguration('use_bt')),
     )
 
     # ---- Position Error Node ----
@@ -123,6 +140,7 @@ def generate_launch_description():
             vision_node,
             arm_controller_node,
             coordinator_node,
+            bt_executor_node,
             position_error_node,
             LogInfo(msg='✅ Tüm node\'lar başlatıldı.'),
         ]
