@@ -59,7 +59,10 @@ def generate_launch_description():
     # Robot description from xacro — pass the controllers yaml path as a xacro
     # arg because $(find ...) substitution does not work in xacro CLI on Jazzy
     # (it silently expands to empty), so we resolve the path here and inject it.
-    doc = xacro.process_file(xacro_file, mappings={'controllers_yaml': controllers_yaml})
+    doc = xacro.process_file(xacro_file, mappings={
+        'controllers_yaml': controllers_yaml,
+        'use_sim': 'true',
+    })
     robot_description_xml = doc.toxml()
 
     # Convert URDF to SDF via gz sdf -p so the gz_ros2_control plugin's

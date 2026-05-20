@@ -1,7 +1,9 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="my_robot">
 
-  <xacro:arg name="controllers_yaml" default=""/>
+  <xacro:arg name="use_sim" default="true"/>
+  <xacro:arg name="hw_plugin_real" default="my_hardware/MyHardwareInterface"/>
+  <xacro:arg name="controllers_yaml" default="$(find ai_arm_control)/config/ros2_controllers.yaml"/>
 
   <link name="world" />
   <link name="base_footprint"/>
@@ -201,11 +203,17 @@
   <!-- ============ ros2_control Hardware Interface ============ -->
   <ros2_control name="GazeboSimSystem" type="system">
     <hardware>
-      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+      <xacro:if value="$(arg use_sim)">
+        <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+      </xacro:if>
+      <xacro:unless value="$(arg use_sim)">
+        <plugin>$(arg hw_plugin_real)</plugin>
+      </xacro:unless>
     </hardware>
     <joint name="Joint_1">
       <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
-      <state_interface name="position"/><state_interface name="velocity"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
     </joint>
     <joint name="Joint_2">
       <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
@@ -238,10 +246,12 @@
   </ros2_control>
 
   <!-- ============ Gazebo ros2_control Plugin ============ -->
-  <gazebo>
-    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
-      <parameters>$(arg controllers_yaml)</parameters>
-    </plugin>
-  </gazebo>
+  <xacro:if value="$(arg use_sim)">
+    <gazebo>
+      <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+        <parameters>$(arg controllers_yaml)</parameters>
+      </plugin>
+    </gazebo>
+  </xacro:if>
 
 </robot>
