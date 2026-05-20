@@ -1,0 +1,11 @@
+geometry_msgs/PoseStamped target_pose
+string planner_id
+string planning_pipeline
+float32 velocity_scaling
+---
+bool success
+string message
+int32 error_code
+---
+string state
+float32 progress

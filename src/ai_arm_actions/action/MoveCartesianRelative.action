@@ -1,0 +1,8 @@
+geometry_msgs/Vector3 delta
+float32 eef_step
+float32 jump_threshold
+---
+bool success
+float32 fraction
+---
+string state

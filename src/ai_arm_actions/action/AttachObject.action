@@ -1,0 +1,7 @@
+string object_id
+geometry_msgs/Vector3 dimensions
+string link_name
+string[] touch_links
+---
+bool success
+---
