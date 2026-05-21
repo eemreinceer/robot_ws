@@ -1,701 +1,769 @@
 """
-AI Arm Coordinator Node v2
-============================
-Vision ve Arm Controller arasinda kordinasyon saglayan durum makinesi.
+AI Arm Coordinator — Pick-and-Place Pipeline v4
+================================================
+Her adım kendi bağımsız IK çözümüyle sırayla uygulanır.
 
-Yeni Ozellikler:
-  - APPROACHING: Nesne uzerinden 20cm yukari hover
-  - DESCENDING: Cartesian LIN ile guvenli iniş
-  - GRASPING: Adaptif gripper (nesne boyutuna gore)
-  - PLACING: Bırakma pozisyonu
-  - Dinamik nesne boyutu okuma (/detected_object_dimensions)
-
-Durum Akisi:
-  IDLE -> DETECTING -> CONFIRMING -> APPROACHING -> DESCENDING ->
-  GRASPING -> RETREATING -> MOVING_TO_PLACE -> PLACING -> RELEASING -> IDLE
+Pipeline sırası:
+  ADIM 1  DETECTING / CONFIRMING   — Kameradan kutu koordinatları
+  ADIM 2  HOVER                    — 15 cm yukarı, position-only IK (PTP)
+  ADIM 3  GRIPPER_OPEN             — Kutu genişliğine göre kavrama senaryosu
+  ADIM 4a GRASP_DESCENT            — tcp → grasp noktası, full-6DOF IK (LIN)
+  ADIM 4b GRASPING                 — Adımlı gripper kapanışı + attach
+  ADIM 4c GRASP_LIFT               — tcp → hover yüksekliği, IK (LIN)
+  ADIM 5  HOME_WITH_BOX            — Joint-space PTP → home (düşük hız)
+  ADIM 6a PLACE_DESCENT            — tcp → yere indirme IK (OMPL/LIN)
+  ADIM 6b RELEASING                — Gripper aç + detach
+  ADIM 6c PLACE_RETREAT            — tcp → güvenli yükseklik IK (OMPL)
+  SON     RETURNING_HOME           — Joint-space PTP → home
 """
-
 import math
 
 import rclpy
-from rclpy.time import Time, Duration
+from rclpy.node import Node
+from rclpy.time import Time
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
-from geometry_msgs.msg import PoseStamped, Vector3, Pose
-from rclpy.node import Node
+from geometry_msgs.msg import PoseStamped, Vector3, Pose, Quaternion
 from std_msgs.msg import String, Float64
 from moveit_msgs.msg import AttachedCollisionObject, CollisionObject
 from shape_msgs.msg import SolidPrimitive
 
-from ai_arm_control.gripper_calculator import (
-    compute_gripper_steps,
-    span_to_joint_angle,
-)
+from ai_arm_control.gripper_calculator import compute_gripper_steps, span_to_joint_angle
 from ai_arm_control.forward_kinematics import ForwardKinematics
-from ai_arm_control.trajectory_planner import TrajectoryPlanner
-from ai_arm_control.collision_checker import CollisionChecker, BoundingBox
+from ai_arm_control.gripper_fk import DEFAULT_LINK6_TIP_OFFSET_Z
 
 _STATUS_QOS = QoSProfile(
     reliability=ReliabilityPolicy.RELIABLE,
     durability=DurabilityPolicy.TRANSIENT_LOCAL,
     history=HistoryPolicy.KEEP_LAST,
-    depth=1
+    depth=1,
 )
 
+# Sabit: gripper-down quaternion (180° Y dönüşü)
+_GRIPPER_DOWN = Quaternion(x=0.0, y=1.0, z=0.0, w=0.0)
 
-class State:
-    """Coordinator durum sabitleri v2."""
-    IDLE = 'IDLE'
-    DETECTING = 'DETECTING'
-    CONFIRMING = 'CONFIRMING'
-    PRE_OPEN = 'PRE_OPEN'
-    APPROACHING = 'APPROACHING'
-    HOVERING = 'HOVERING'
-    ADJUSTING_GRIPPER = 'ADJUSTING_GRIPPER'
-    DESCENDING = 'DESCENDING'
-    GRASPING = 'GRASPING'
-    RETREATING = 'RETREATING'
-    RETURNING_HOME_WITH_BOX = 'RETURNING_HOME_WITH_BOX'
-    DROPPING_AT_HOME = 'DROPPING_AT_HOME'
-    MOVING_TO_PLACE = 'MOVING_TO_PLACE'
-    PLACING = 'PLACING'
-    RELEASING = 'RELEASING'
-    RETURNING_HOME = 'RETURNING_HOME'
-    COMPLETED = 'COMPLETED'
+
+class Step:
+    """Pipeline adım sabitleri — her adım bağımsız IK çözümü üretir."""
+    # Adım 1: Kamera
+    IDLE              = 'IDLE'
+    DETECTING         = 'DETECTING'          # 1. İlk tespit
+    CONFIRMING        = 'CONFIRMING'         # 1. Tutarlılık doğrulama
+
+    # Adım 2: Hover (position-only IK)
+    HOVER             = 'HOVER'              # 2. 15 cm yukarı PTP
+
+    # Adım 3: Gripper senaryosu
+    GRIPPER_OPEN      = 'GRIPPER_OPEN'       # 3. Açılma bekleniyor
+
+    # Adım 4: Kavrama + yükseltme
+    GRASP_DESCENT     = 'GRASP_DESCENT'      # 4a. LIN iniş — bağımsız IK
+    GRASPING          = 'GRASPING'           # 4b. Gripper kapanışı
+    GRASP_LIFT        = 'GRASP_LIFT'         # 4c. LIN yükseliş — bağımsız IK
+
+    # Adım 5: Home (kutuyla)
+    HOME_WITH_BOX     = 'HOME_WITH_BOX'      # 5. Joint-space PTP
+
+    # Adım 6: Bırakma
+    PLACE_DESCENT     = 'PLACE_DESCENT'      # 6a. Yere inme — bağımsız IK
+    RELEASING         = 'RELEASING'          # 6b. Gripper aç + detach
+    PLACE_RETREAT     = 'PLACE_RETREAT'      # 6c. Güvenli çekilme — bağımsız IK
+
+    # Kurtarma
+    RETURNING_HOME    = 'RETURNING_HOME'
 
 
 class CoordinatorNode(Node):
-    """Vision ve Arm Controller arasinda koordinasyon saglayan dugum."""
 
     def __init__(self):
         super().__init__('coordinator_node')
-
         self.set_parameters([
             rclpy.parameter.Parameter('use_sim_time', rclpy.Parameter.Type.BOOL, True)
         ])
 
         # --- Parametreler ---
-        self.declare_parameter('confirmation_count', 3)
-        self.declare_parameter('confirmation_tolerance', 0.15)
-        self.declare_parameter('cooldown_seconds', 3.0)
-        self.declare_parameter('auto_restart', True)
-        self.declare_parameter('stop_after_lift', False)
-        self.declare_parameter('return_home_with_box', False)
-        self.declare_parameter('detection_timeout', 15.0)
-        self.declare_parameter('grab_wait_seconds', 0.5)  # legacy; use gripper_grasp_seconds
-        self.declare_parameter('hover_wait_seconds', 3.0)
-        self.declare_parameter('gripper_adjust_seconds', 2.0)
-        self.declare_parameter('gripper_grasp_seconds', 6.0)
-        self.declare_parameter('default_grasp_z_offset', 0.08)
-        self.declare_parameter('grasp_height_fraction', 0.30)
-        self.declare_parameter('ground_plane_z', 0.025)
-        self.declare_parameter('gripper_tip_offset', 0.132)
-        self.declare_parameter('approach_z_offset', 0.20)
-        self.declare_parameter('descent_velocity_scale', 0.1)
-        self.declare_parameter('place_x', 0.60)
-        self.declare_parameter('place_y', -0.20)
-        self.declare_parameter('place_z', 0.25)
-        # place_drop_z: the final descent height for releasing the object (lower than place_z)
-        self.declare_parameter('place_drop_z', 0.08)
-        self.declare_parameter('motion_timeout', 20.0)
-        self.declare_parameter('safety_margin_m', 0.020)
-        self.declare_parameter('grip_compression_ratio', 0.25)
-        self.declare_parameter('gripper_grasp_span_m', -1.0)  # >0 ise sabit span, -1 ise oransal
-        self.declare_parameter('gripper_close_steps', 5)
-        self.declare_parameter('gripper_step_delay_sec', 0.3)
-        self.declare_parameter('retreat_z_offset', 0.12)
+        self.declare_parameter('confirmation_count',       3)
+        self.declare_parameter('confirmation_tolerance',   0.15)
+        self.declare_parameter('detection_timeout',        15.0)
+        self.declare_parameter('motion_timeout',           30.0)
+        self.declare_parameter('hover_wait_seconds',       3.0)
+        self.declare_parameter('gripper_adjust_seconds',   2.0)
+        self.declare_parameter('gripper_grasp_seconds',    6.0)
+        self.declare_parameter('grab_wait_seconds',        0.5)
+        self.declare_parameter('approach_z_offset',        0.15)   # hover offset (tcp)
+        self.declare_parameter('retreat_z_offset',         0.12)
+        self.declare_parameter('drop_lower_z_offset',      0.03)
+        self.declare_parameter('drop_retreat_z',           0.15)
+        self.declare_parameter('grasp_height_fraction',    0.30)
+        self.declare_parameter('ground_plane_z',           0.025)
+        self.declare_parameter('gripper_tip_offset',       DEFAULT_LINK6_TIP_OFFSET_Z)  # artık 0.0
+        self.declare_parameter('default_grasp_z_offset',   0.08)
+        self.declare_parameter('safety_margin_m',          0.020)
+        self.declare_parameter('grip_compression_ratio',   0.25)
+        self.declare_parameter('gripper_grasp_span_m',     -1.0)
+        self.declare_parameter('gripper_close_steps',      5)
+        self.declare_parameter('gripper_step_delay_sec',   0.3)
+        self.declare_parameter('home_with_box_velocity_scale', 0.15)
+        self.declare_parameter('max_pick_attempts',        3)
+        self.declare_parameter('descent_velocity_scale',   0.1)
+        # (eski parametreler — geriye uyumluluk)
+        self.declare_parameter('auto_restart',             True)
+        self.declare_parameter('stop_after_lift',          False)
+        self.declare_parameter('return_home_with_box',     True)
+        self.declare_parameter('cooldown_seconds',         3.0)
 
-        # --- Kinematics & Trajectory Modules ---
         self._fk = ForwardKinematics()
-        self._trajectory_planner = TrajectoryPlanner()
-        self._collision_checker = CollisionChecker()
 
-        # --- Callback Groups ---
-        self._vision_cb_group = MutuallyExclusiveCallbackGroup()
-        self._status_cb_group = MutuallyExclusiveCallbackGroup()
-        self._timer_cb_group = MutuallyExclusiveCallbackGroup()
-        self._dim_cb_group = MutuallyExclusiveCallbackGroup()
+        # Home EE pose (FK: J1=π/2, geri kalanı 0)
+        _home_ee = self._fk.compute_pose([math.pi / 2, 0.0, 0.0, 0.0, 0.0, 0.0])
+        self._home_ee_x = float(_home_ee.position.x)
+        self._home_ee_y = float(_home_ee.position.y)
+        self._home_ee_orient = _home_ee.orientation
 
-        # --- Subscribers ---
-        self.detection_sub = self.create_subscription(
-            PoseStamped, '/detected_object',
-            self._detection_callback, 10,
-            callback_group=self._vision_cb_group)
+        # --- Callback grupları ---
+        self._vision_cg  = MutuallyExclusiveCallbackGroup()
+        self._status_cg  = MutuallyExclusiveCallbackGroup()
+        self._timer_cg   = MutuallyExclusiveCallbackGroup()
+        self._dim_cg     = MutuallyExclusiveCallbackGroup()
 
-        self.dim_sub = self.create_subscription(
-            Vector3, '/detected_object_dimensions',
-            self._dimensions_callback, 10,
-            callback_group=self._dim_cb_group)
+        # --- Subscriber'lar ---
+        self.create_subscription(PoseStamped, '/detected_object',
+                                 self._on_detection, 10,
+                                 callback_group=self._vision_cg)
+        self.create_subscription(Vector3, '/detected_object_dimensions',
+                                 self._on_dimensions, 10,
+                                 callback_group=self._dim_cg)
+        self.create_subscription(String, '/arm_status',
+                                 self._on_arm_status, _STATUS_QOS,
+                                 callback_group=self._status_cg)
 
-        self.arm_status_sub = self.create_subscription(
-            String, '/arm_status',
-            self._arm_status_callback, _STATUS_QOS,
-            callback_group=self._status_cb_group)
-
-        # --- Publishers ---
-        self.target_pub = self.create_publisher(PoseStamped, '/target_pose', 10)
-        self.status_pub = self.create_publisher(String, '/coordinator_status', 10)
-        self.gripper_pub = self.create_publisher(String, '/gripper/command', 10)
-        # Adaptif gripper acikligi (hedef span, metre)
-        self.gripper_span_pub = self.create_publisher(Float64, '/gripper/target_span', 10)
-        # Planner tipi (PTP, LIN)
-        self.planner_pub = self.create_publisher(String, '/planner_type', 10)
-        # Isimli hedef (home vb.)
-        self.named_target_pub = self.create_publisher(String, '/named_target', 10)
-
-        self.attach_pub = self.create_publisher(
+        # --- Publisher'lar ---
+        self._target_pub      = self.create_publisher(PoseStamped, '/target_pose', 10)
+        self._planner_pub     = self.create_publisher(String, '/planner_type', 10)
+        self._named_pub       = self.create_publisher(String, '/named_target', 10)
+        self._gripper_pub     = self.create_publisher(String, '/gripper/command', 10)
+        self._gripper_span_pub = self.create_publisher(Float64, '/gripper/target_span', 10)
+        self._status_pub      = self.create_publisher(String, '/coordinator_status', 10)
+        self._attach_pub      = self.create_publisher(
             AttachedCollisionObject, '/planning_scene/attach_object', 10)
-        self.detach_pub = self.create_publisher(
+        self._detach_pub      = self.create_publisher(
             String, '/planning_scene/detach_object', 10)
 
-        # --- Durum makinesi ---
-        self._state = State.IDLE
-        self._confirmed_detections = []
-        self._last_detection = None
-        self._object_dimensions = None  # Vector3 (width, depth, height)
-        self._arm_status = 'UNKNOWN'
+        # --- Durum ---
+        self._step                   = Step.IDLE
+        self._arm_status             = 'UNKNOWN'
+        self._confirmed_detections   = []
+        self._last_detection         = None
+        self._object_dimensions      = None
+        self._hover_dim_samples      = 0
+        self._pick_attempts          = 0
+        self._descent_retry          = 0
+        self._retreat_retry          = 0
+        self._grasp_phase            = None   # 'OPEN' | 'CLOSING'
+        self._t_step                 = None   # adım başlangıç zamanı
+        self._t_detection            = None
 
-        self._completion_time = None
-        self._grab_start_time = None
-        self._detection_start_time = None
-        self._motion_start_time = None
-        self._descent_retry_count = 0
-        self._hover_dimension_samples = 0
-        self._grasp_phase = None
+        # Adım 4c ve 6 için kutu konumunu sakla
+        self._grasp_x = 0.0
+        self._grasp_y = 0.0
 
-        # --- Timer ---
-        self.create_timer(0.5, self._state_machine_tick,
-                          callback_group=self._timer_cb_group)
-
-        self.get_logger().info('Coordinator Node v2 baslatildi!')
-        self._publish_status()
+        self.create_timer(0.5, self._tick, callback_group=self._timer_cg)
+        self.get_logger().info('Pick-and-Place Pipeline v4 hazır.')
+        self._pub_status()
 
     # ------------------------------------------------------------------
-    # Helpers
+    # Yardımcılar
     # ------------------------------------------------------------------
 
     def _now(self) -> Time:
         return self.get_clock().now()
 
-    def _elapsed_seconds(self, since: Time) -> float:
+    def _elapsed(self, since: Time) -> float:
         if since is None:
             return 0.0
-        duration = self._now() - since
-        return duration.nanoseconds / 1e9
+        return (self._now() - since).nanoseconds / 1e9
 
-    def _publish_status(self):
-        msg = String()
-        msg.data = self._state
-        self.status_pub.publish(msg)
+    def _pub_status(self):
+        self._status_pub.publish(String(data=self._step))
 
-    def _send_target(self, x, y, z, planner_type='PTP', orientation=None):
-        """Hedef pose yayinla. Eski status'u temizle ki state machine beklesin."""
+    def _wait_arm(self) -> str:
+        """Mevcut arm_status döndür."""
+        return self._arm_status
+
+    # ------------------------------------------------------------------
+    # Adım 1 — Koordinat hesaplama yardımcıları
+    # ------------------------------------------------------------------
+
+    def _avg_pose(self) -> PoseStamped:
+        """Onaylı tespitlerden ortalama kutu pozu."""
+        ps = PoseStamped()
+        ps.header.frame_id = 'world'
+        ps.header.stamp = self._now().to_msg()
+        n = len(self._confirmed_detections)
+        ps.pose.position.x = sum(d.pose.position.x for d in self._confirmed_detections) / n
+        ps.pose.position.y = sum(d.pose.position.y for d in self._confirmed_detections) / n
+        ps.pose.position.z = self._confirmed_detections[-1].pose.position.z
+        ps.pose.orientation = _GRIPPER_DOWN
+        return ps
+
+    def _is_consistent(self, msg: PoseStamped) -> bool:
+        if not self._confirmed_detections:
+            return True
+        last = self._confirmed_detections[-1]
+        tol = self.get_parameter('confirmation_tolerance').value
+        dx = msg.pose.position.x - last.pose.position.x
+        dy = msg.pose.position.y - last.pose.position.y
+        return math.hypot(dx, dy) < tol
+
+    # ------------------------------------------------------------------
+    # Adım 2 — Hover z hesabı (tcp)
+    # ------------------------------------------------------------------
+
+    def _hover_z(self, grasp_z: float) -> float:
+        return grasp_z + self.get_parameter('approach_z_offset').value
+
+    # ------------------------------------------------------------------
+    # Adım 3 — Gripper senaryosu
+    # ------------------------------------------------------------------
+
+    def _box_width(self) -> float:
+        if self._object_dimensions is not None:
+            return float(max(self._object_dimensions.x, self._object_dimensions.y))
+        return 0.05
+
+    def _open_span(self) -> float:
+        return self._box_width() + self.get_parameter('safety_margin_m').value
+
+    def _grasp_span(self) -> float:
+        fixed = self.get_parameter('gripper_grasp_span_m').value
+        if fixed > 0.0:
+            return fixed
+        ratio = self.get_parameter('grip_compression_ratio').value
+        return max(0.0, self._box_width() * (1.0 - ratio))
+
+    # ------------------------------------------------------------------
+    # Adım 2/4a/4c/6a/6c — IK çözümü üretme (hedef pose gönder)
+    # ------------------------------------------------------------------
+
+    def _compute_grasp_z(self) -> float:
+        """
+        ADIM 4a için tcp hedef z.
+        tcp = kavrama noktası (parmak uçları arası merkez).
+        tcp_z = ground_z + box_height * fraction
+        """
+        if self._object_dimensions is not None:
+            return (self.get_parameter('ground_plane_z').value
+                    + self._object_dimensions.z
+                    * self.get_parameter('grasp_height_fraction').value)
+        return self.get_parameter('default_grasp_z_offset').value
+
+    def _compute_drop_z(self) -> float:
+        """
+        ADIM 6a için tcp hedef z (yere bırakma).
+        tcp_z = ground_z + box_half_height + drop_offset
+        """
+        ground_z    = self.get_parameter('ground_plane_z').value
+        drop_offset = self.get_parameter('drop_lower_z_offset').value
+        half_h      = (float(self._object_dimensions.z) / 2.0
+                       if self._object_dimensions else 0.025)
+        return ground_z + half_h + drop_offset
+
+    def _ik_send(self, x, y, z, planner: str, orientation: Quaternion = None):
+        """
+        Bağımsız IK çözümü üret ve hareketi başlat.
+        orientation=None → position-only (elbow konfigürasyonu serbest).
+        orientation verilmişse → full-6DOF gripper-down IK.
+        """
         self._arm_status = 'UNKNOWN'
         pose = PoseStamped()
-        pose.header.frame_id = 'world'
+        ori_mode = 'explicit' if orientation is not None else 'none'
+        pose.header.frame_id = f'world|planner={planner}|orientation={ori_mode}'
         pose.header.stamp = self._now().to_msg()
         pose.pose.position.x = float(x)
         pose.pose.position.y = float(y)
         pose.pose.position.z = float(z)
-        if orientation:
-            pose.pose.orientation = orientation
-        else:
-            # Nötr orientation - singular durumdan kaçınmak için
-            pose.pose.orientation.x = 0.0
-            pose.pose.orientation.y = 0.0
-            pose.pose.orientation.z = 0.0
-            pose.pose.orientation.w = 1.0
-        # Planner tipini hedeften ONCE gonder (race condition onlemek icin)
-        planner_msg = String()
-        planner_msg.data = planner_type
-        self.planner_pub.publish(planner_msg)
-        self.target_pub.publish(pose)
+        pose.pose.orientation = (orientation if orientation is not None
+                                 else Quaternion(x=0.0, y=0.0, z=0.0, w=1.0))
+        # Planner'ı önce gönder (race condition önlemi)
+        self._planner_pub.publish(String(data=planner))
+        self._target_pub.publish(pose)
+        self.get_logger().info(
+            f'[IK] {self._step} → planner={planner} '
+            f'pos=({x:.3f},{y:.3f},{z:.3f}) '
+            f'ori={"gripper-down" if orientation else "free"}'
+        )
 
-    def _send_home(self):
-        """Robotu home pozisyonuna gonder."""
-        msg = String()
-        msg.data = 'home'
-        self.named_target_pub.publish(msg)
+    def _send_home(self, with_box: bool = False):
+        target = 'home_with_box' if with_box else 'home'
+        self._named_pub.publish(String(data=target))
         self._arm_status = 'UNKNOWN'
-        self._state = State.RETURNING_HOME
-        self._motion_start_time = self._now()
-        self.get_logger().info('Returning to HOME...')
+        self._t_step = self._now()
+        self.get_logger().info(f'[IK] {self._step} → named_target={target}')
 
-    def _send_gripper_command(self, command: str, target_span: float = None):
-        """Gripper komutu yayinla.
-
-        Span gerektiren komutlarda span'i ayni mesajda gonder (race onleme):
-        ornek: close_steps:0.048000
-        """
+    def _send_gripper(self, command: str, span: float = None):
         msg = String()
-        if target_span is not None:
-            msg.data = f'{command}:{float(target_span):.6f}'
-            self.gripper_span_pub.publish(Float64(data=float(target_span)))
+        if span is not None:
+            msg.data = f'{command}:{float(span):.6f}'
+            self._gripper_span_pub.publish(Float64(data=float(span)))
         else:
             msg.data = command
-        self.gripper_pub.publish(msg)
+        self._gripper_pub.publish(msg)
 
-    def _attach_object_to_gripper(self, object_id: str = "grasped_box"):
+    # ------------------------------------------------------------------
+    # Collision object
+    # ------------------------------------------------------------------
+
+    def _attach_box(self):
         aco = AttachedCollisionObject()
-        aco.link_name = "Link_6"
-        aco.touch_links = ["Link_6", "Gripper_link1", "Gripper_link2"]
-        aco.object.id = object_id
-        aco.object.header.frame_id = "Link_6"
+        aco.link_name = 'tcp'
+        aco.touch_links = ['tcp', 'Link_6', 'Gripper_link1', 'Gripper_link2']
+        aco.object.id = 'grasped_box'
+        aco.object.header.frame_id = 'tcp'
         box = SolidPrimitive()
         box.type = SolidPrimitive.BOX
-        if self._object_dimensions is not None:
-            box.dimensions = [
-                float(self._object_dimensions.x),
-                float(self._object_dimensions.y),
-                float(self._object_dimensions.z),
-            ]
-        else:
-            box.dimensions = [0.04, 0.04, 0.04]
-        pose = Pose()
-        pose.position.z = self.get_parameter('gripper_tip_offset').value
-        pose.orientation.w = 1.0
+        dims = ([float(self._object_dimensions.x),
+                 float(self._object_dimensions.y),
+                 float(self._object_dimensions.z)]
+                if self._object_dimensions else [0.04, 0.04, 0.04])
+        box.dimensions = dims
+        p = Pose()
+        p.position.z = 0.0   # tcp zaten temas noktasında
+        p.orientation.w = 1.0
         aco.object.primitives.append(box)
-        aco.object.primitive_poses.append(pose)
+        aco.object.primitive_poses.append(p)
         aco.object.operation = CollisionObject.ADD
-        self.attach_pub.publish(aco)
-        self.get_logger().info(f"Attach published: '{object_id}'")
+        self._attach_pub.publish(aco)
+        self.get_logger().info('Kutu tcp\'ye eklendi (AttachedCollisionObject).')
 
-    def _detach_object_from_gripper(self, object_id: str = "grasped_box"):
-        self.detach_pub.publish(String(data=object_id))
-        self.get_logger().info(f"Detach published: '{object_id}'")
+    def _detach_box(self):
+        self._detach_pub.publish(String(data='grasped_box'))
+        self.get_logger().info('Kutu ayrıldı (DetachCollisionObject).')
 
     # ------------------------------------------------------------------
     # Callbacks
     # ------------------------------------------------------------------
 
-    def _detection_callback(self, msg: PoseStamped):
-        if self._state not in [State.IDLE, State.DETECTING, State.CONFIRMING, State.PRE_OPEN, State.HOVERING, State.ADJUSTING_GRIPPER]:
+    def _on_detection(self, msg: PoseStamped):
+        if self._step not in (Step.IDLE, Step.DETECTING, Step.CONFIRMING,
+                              Step.HOVER, Step.GRIPPER_OPEN):
             return
-
         self._last_detection = msg
-
-        if self._state == State.IDLE:
-            self._state = State.DETECTING
+        if self._step == Step.IDLE:
+            self._step = Step.DETECTING
             self._confirmed_detections = [msg]
-            self._detection_start_time = self._now()
-            self.get_logger().info('Nesne tespiti basladi...')
-        elif self._state in [State.DETECTING, State.CONFIRMING]:
-            self._state = State.CONFIRMING
+            self._t_detection = self._now()
+            self.get_logger().info('ADIM 1: Nesne tespiti başladı.')
+        elif self._step in (Step.DETECTING, Step.CONFIRMING):
+            self._step = Step.CONFIRMING
             if self._is_consistent(msg):
                 self._confirmed_detections.append(msg)
             else:
                 self._confirmed_detections = [msg]
-        elif self._state == State.HOVERING:
+        elif self._step == Step.HOVER:
             if self._is_consistent(msg):
                 self._confirmed_detections.append(msg)
             else:
                 self._confirmed_detections = [msg]
 
-    def _dimensions_callback(self, msg: Vector3):
-        """Vision'dan gelen nesne boyutlarini kaydet."""
+    def _on_dimensions(self, msg: Vector3):
         self._object_dimensions = msg
-        if self._state in [State.HOVERING, State.ADJUSTING_GRIPPER, State.DESCENDING, State.GRASPING]:
-            self._hover_dimension_samples += 1
+        if self._step in (Step.HOVER, Step.GRIPPER_OPEN,
+                          Step.GRASP_DESCENT, Step.GRASPING):
+            self._hover_dim_samples += 1
             self.get_logger().info(
-                f'Nesne boyutu (hover/kavrama): {msg.x:.3f} x {msg.y:.3f} x {msg.z:.3f} m'
-            )
-        else:
-            self.get_logger().debug(
-                f'Nesne boyutlari: {msg.x:.3f} x {msg.y:.3f} x {msg.z:.3f}'
-            )
+                f'Boyut: {msg.x:.3f}×{msg.y:.3f}×{msg.z:.3f} m')
 
-    def _log_gripper_plan(self, stage: str):
-        width = self._get_object_width()
-        open_span = self._get_gripper_open_span()
-        grasp_span = self._get_gripper_grasp_span()
-        grasp_z = self._compute_grasp_z()
-        self.get_logger().info(
-            f'{stage}: width={width:.3f}m, open_span={open_span:.3f}m, '
-            f'grasp_span={grasp_span:.3f}m, grasp_z={grasp_z:.3f}m'
-        )
-
-    def _arm_status_callback(self, msg: String):
+    def _on_arm_status(self, msg: String):
         self._arm_status = msg.data
 
-    def _is_consistent(self, new_pose: PoseStamped) -> bool:
-        if not self._confirmed_detections:
-            return True
-        last = self._confirmed_detections[-1]
-        tolerance = self.get_parameter('confirmation_tolerance').value
-        dx = abs(new_pose.pose.position.x - last.pose.position.x)
-        dy = abs(new_pose.pose.position.y - last.pose.position.y)
-        return math.sqrt(dx * dx + dy * dy) < tolerance
-
-    def _compute_average_pose(self) -> PoseStamped:
-        avg = PoseStamped()
-        avg.header.frame_id = 'world'
-        avg.header.stamp = self._now().to_msg()
-        n = len(self._confirmed_detections)
-        sum_x = sum(d.pose.position.x for d in self._confirmed_detections)
-        sum_y = sum(d.pose.position.y for d in self._confirmed_detections)
-        avg.pose.position.x = sum_x / n
-        avg.pose.position.y = sum_y / n
-        # Dinamik z: nesne merkez z'si (vision'dan geldi)
-        avg.pose.position.z = self._confirmed_detections[-1].pose.position.z
-        # Vertical grasp orientation used by the validated hover branch.
-        avg.pose.orientation.x = 0.0
-        avg.pose.orientation.y = 1.0
-        avg.pose.orientation.z = 0.0
-        avg.pose.orientation.w = 0.0
-        return avg
-
-    def _compute_approach_pose(self, grasp_pose: PoseStamped) -> PoseStamped:
-        """Grasp pozisyonunun uzerinden approach pozisyonu olustur."""
-        approach = PoseStamped()
-        approach.header = grasp_pose.header
-        approach.pose.position.x = grasp_pose.pose.position.x
-        approach.pose.position.y = grasp_pose.pose.position.y
-        approach.pose.position.z = (
-            grasp_pose.pose.position.z
-            + self.get_parameter('approach_z_offset').value
-        )
-        approach.pose.orientation = grasp_pose.pose.orientation
-        return approach
-
-    def _compute_grasp_z(self) -> float:
-        """Nesne boyutlarina gore kavrama z'si hesapla (Link_6 hedef z'si).
-
-        Parmak temas z = ground_z + height * grasp_height_fraction
-          fraction=0.50 → merkez, fraction=0.30 → merkezin %20 altı
-        Link_6 z = temas_z + gripper_tip_offset
-        """
-        if self._object_dimensions is not None:
-            height = self._object_dimensions.z
-            ground_z = self.get_parameter('ground_plane_z').value
-            tip_offset = self.get_parameter('gripper_tip_offset').value
-            fraction = self.get_parameter('grasp_height_fraction').value
-            contact_z = ground_z + height * fraction
-            return contact_z + tip_offset
-        return self.get_parameter('default_grasp_z_offset').value
-
-    def _get_object_width(self) -> float:
-        """Return the largest measured object width in the grasp plane."""
-        if self._object_dimensions is not None:
-            return float(max(self._object_dimensions.x, self._object_dimensions.y))
-        return 0.05  # default red-box width
-
-    def _get_gripper_open_span(self) -> float:
-        """Opening span: kutu genisligi + safety_margin_m (varsayilan 20mm) hover boslugu."""
-        safety = self.get_parameter('safety_margin_m').value
-        return self._get_object_width() + safety
-
-    def _get_gripper_grasp_span(self) -> float:
-        """Closing span: sabit gripper_grasp_span_m varsa onu, yoksa oransal hesap."""
-        fixed = self.get_parameter('gripper_grasp_span_m').value
-        if fixed > 0.0:
-            return fixed
-        ratio = self.get_parameter('grip_compression_ratio').value
-        width = self._get_object_width()
-        return max(0.0, width * (1.0 - ratio))
-
     # ------------------------------------------------------------------
-    # State Machine Tick
+    # Pipeline tick (0.5 Hz)
     # ------------------------------------------------------------------
 
-    def _state_machine_tick(self):
-        # --- DETECTING ---
-        if self._state == State.DETECTING:
-            if self._elapsed_seconds(self._detection_start_time) > self.get_parameter('detection_timeout').value:
-                self.get_logger().warning('Detection timeout, returning IDLE')
-                self._state = State.IDLE
+    def _tick(self):
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 1 — Kamera koordinatları
+        # ──────────────────────────────────────────────────────────────
+        if self._step == Step.DETECTING:
+            if self._elapsed(self._t_detection) > self.get_parameter('detection_timeout').value:
+                self.get_logger().warning('Tespit zaman aşımı → IDLE')
+                self._step = Step.IDLE
 
-        # --- CONFIRMING ---
-        elif self._state == State.CONFIRMING:
-            if len(self._confirmed_detections) >= self.get_parameter('confirmation_count').value:
-                span = self._get_gripper_open_span()
-                angle = span_to_joint_angle(span)
-                self._send_gripper_command('open_span', target_span=span)
+        elif self._step == Step.CONFIRMING:
+            n_req = self.get_parameter('confirmation_count').value
+            if len(self._confirmed_detections) >= n_req:
+                pose = self._avg_pose()
                 self.get_logger().info(
-                    f'Gripper aciliyor: span={span:.3f}m (angle={angle:.3f}rad) — '
-                    f'kol hareketi bekleniyor...'
-                )
-                self._state = State.PRE_OPEN
-                self._motion_start_time = self._now()
+                    f'ADIM 1 ✓ Kutu konumu: '
+                    f'({pose.pose.position.x:.3f}, '
+                    f'{pose.pose.position.y:.3f}, '
+                    f'{pose.pose.position.z:.3f})')
+                # Gripper'ı erken aç (hover sırasında yerleşir)
+                span = self._open_span()
+                self._send_gripper('open_span', span=span)
+                self.get_logger().info(f'Gripper açılıyor: {span:.3f} m')
 
-        # --- PRE_OPEN: gripper tam acilana kadar bekle, sonra kolu hover'a gonder ---
-        elif self._state == State.PRE_OPEN:
-            if self._elapsed_seconds(self._motion_start_time) >= self.get_parameter('gripper_adjust_seconds').value:
-                avg_pose = self._compute_average_pose()
-                avg_pose.pose.position.z = self._compute_grasp_z()
-                approach = self._compute_approach_pose(avg_pose)
+                # ──────────────────────────────────────────────────────
+                # ADIM 2 — Hover IK çözümü (gripper-down, PTP)
+                # ──────────────────────────────────────────────────────
+                grasp_z = self._compute_grasp_z()
+                h_z = self._hover_z(grasp_z)
                 self.get_logger().info(
-                    f'Gripper acik. Hover pozisyonuna gidiliyor: z={approach.pose.position.z:.3f}'
+                    f'ADIM 2: Hover IK üretiliyor → tcp=({pose.pose.position.x:.3f},'
+                    f'{pose.pose.position.y:.3f},{h_z:.3f}) [gripper-down PTP]')
+                self._ik_send(
+                    pose.pose.position.x,
+                    pose.pose.position.y,
+                    h_z,
+                    planner='PTP',
+                    orientation=_GRIPPER_DOWN,
                 )
-                self._send_target(
-                    approach.pose.position.x,
-                    approach.pose.position.y,
-                    approach.pose.position.z,
-                    planner_type='PTP',
-                    orientation=approach.pose.orientation,
-                )
-                self._state = State.APPROACHING
-                self._motion_start_time = self._now()
+                self._step = Step.HOVER
+                self._t_step = self._now()
+                self._hover_dim_samples = 0
 
-        # --- APPROACHING ---
-        elif self._state == State.APPROACHING:
-            if self._arm_status == 'SUCCEEDED':
-                self.get_logger().info(
-                    'Approach successful. Hovering: remeasuring box pose and dimensions...'
-                )
-                self._state = State.HOVERING
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 2 — Hover bekleme (hover'dayken boyutu ve pozu güncelle)
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.HOVER:
+            status = self._arm_status
+            timeout = self.get_parameter('motion_timeout').value
+            if status == 'SUCCEEDED':
+                self.get_logger().info('ADIM 2 ✓ Hover pozisyonuna ulaşıldı.')
+                # Hover'da bekleme başlat — boyut örnekleri topla
+                self._t_step = self._now()
                 self._confirmed_detections = []
-                self._object_dimensions = None
-                self._hover_dimension_samples = 0
-                self._motion_start_time = self._now()
-            elif self._arm_status in ['ABORTED', 'REJECTED']:
-                self.get_logger().error('Approach failed! Returning HOME...')
-                self._send_home()
-            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Approach timeout, returning HOME...')
-                self._send_home()
+                self._step = Step.GRIPPER_OPEN
 
-        # --- HOVERING ---
-        elif self._state == State.HOVERING:
-            need_detections = self.get_parameter('confirmation_count').value
-            have_pose = len(self._confirmed_detections) >= need_detections
-            have_dims = self._hover_dimension_samples > 0
-            hover_timeout = (
-                self._elapsed_seconds(self._motion_start_time)
-                >= self.get_parameter('hover_wait_seconds').value
-            )
+            elif status in ('ABORTED', 'REJECTED'):
+                self._pick_attempts += 1
+                max_att = self.get_parameter('max_pick_attempts').value
+                if self._pick_attempts < max_att and self._confirmed_detections:
+                    self.get_logger().warning(
+                        f'Hover başarısız ({self._pick_attempts}/{max_att}), '
+                        f'OMPL ile tekrar deneniyor…')
+                    pose = self._avg_pose()
+                    grasp_z = self._compute_grasp_z()
+                    self._ik_send(
+                        pose.pose.position.x, pose.pose.position.y,
+                        self._hover_z(grasp_z),
+                        planner='ompl/RRTConnect', orientation=_GRIPPER_DOWN)
+                    self._t_step = self._now()
+                else:
+                    self.get_logger().error('Hover başarısız → HOME')
+                    self._go_home_recovery()
 
-            if not (have_pose and have_dims) and not hover_timeout:
+            elif self._elapsed(self._t_step) > timeout:
+                self.get_logger().error('Hover zaman aşımı → HOME')
+                self._go_home_recovery()
+
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 3 — Gripper kavrama senaryosu
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.GRIPPER_OPEN:
+            hover_wait = self.get_parameter('hover_wait_seconds').value
+            adj_wait   = self.get_parameter('gripper_adjust_seconds').value
+            elapsed    = self._elapsed(self._t_step)
+
+            # Hover boyunca boyut örneği beklenir; zaman aşımında son bilinene geç
+            have_dims = self._hover_dim_samples > 0
+            if not have_dims and elapsed < hover_wait:
                 return
 
-            if not self._confirmed_detections:
-                self.get_logger().warning(
-                    'Hover timed out without fresh pose samples; using last known pose.'
-                )
-                if self._last_detection:
-                    self._confirmed_detections = [self._last_detection]
-                else:
-                    self.get_logger().error('No detection data! Returning HOME...')
-                    self._send_home()
-                    return
+            if elapsed < adj_wait:
+                return  # gripper açılma süresi
 
-            if not have_dims:
-                self.get_logger().warning(
-                    'Hover timed out without dimension update; using last/default box size.'
-                )
-
-            self._log_gripper_plan('Hover remeasure')
-            open_span = self._get_gripper_open_span()
-            self._send_gripper_command('open_span', target_span=open_span)
+            open_sp  = self._open_span()
+            grasp_sp = self._grasp_span()
+            grasp_z  = self._compute_grasp_z()
             self.get_logger().info(
-                f'Hover complete. Opening gripper to {open_span:.3f}m before descent...'
+                f'ADIM 3 ✓ Kavrama senaryosu: '
+                f'genişlik={self._box_width():.3f} m, '
+                f'open={open_sp:.3f} m, grasp={grasp_sp:.3f} m, '
+                f'grasp_z={grasp_z:.3f} m')
+
+            # Güncel pose al
+            if not self._confirmed_detections and self._last_detection:
+                self._confirmed_detections = [self._last_detection]
+            pose = self._avg_pose()
+            self._grasp_x = pose.pose.position.x
+            self._grasp_y = pose.pose.position.y
+
+            # ──────────────────────────────────────────────────────────
+            # ADIM 4a — İniş IK çözümü (full-6DOF, gripper-down, LIN)
+            # ──────────────────────────────────────────────────────────
+            self.get_logger().info(
+                f'ADIM 4a: İniş IK üretiliyor → tcp=({self._grasp_x:.3f},'
+                f'{self._grasp_y:.3f},{grasp_z:.3f}) [gripper-down LIN]')
+            self._ik_send(
+                self._grasp_x, self._grasp_y, grasp_z,
+                planner='LIN',
+                orientation=_GRIPPER_DOWN,
             )
+            self._step  = Step.GRASP_DESCENT
+            self._t_step = self._now()
+            self._descent_retry = 0
 
-            self._state = State.ADJUSTING_GRIPPER
-            self._motion_start_time = self._now()
-
-        # --- ADJUSTING_GRIPPER ---
-        elif self._state == State.ADJUSTING_GRIPPER:
-            if self._elapsed_seconds(self._motion_start_time) > self.get_parameter('gripper_adjust_seconds').value:
-                self.get_logger().info('Gripper open complete. Descending to grasp height...')
-                
-                # YENI IK HESABI (Recalculate)
-                grasp_pose = self._compute_average_pose()
-                grasp_pose.pose.position.z = self._compute_grasp_z()
-                
-                self.get_logger().info(
-                    f'Descending LIN to z={grasp_pose.pose.position.z:.3f}'
-                )
-                self._send_target(
-                    grasp_pose.pose.position.x,
-                    grasp_pose.pose.position.y,
-                    grasp_pose.pose.position.z,
-                    planner_type='LIN',
-                    orientation=grasp_pose.pose.orientation,
-                )
-                self._state = State.DESCENDING
-                self._motion_start_time = self._now()
-                self._descent_retry_count = 0
-
-        # --- DESCENDING ---
-        elif self._state == State.DESCENDING:
-            if self._arm_status == 'SUCCEEDED':
-                self._log_gripper_plan('At box — pre-grasp')
-                self._state = State.GRASPING
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 4a — İniş yürütme
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.GRASP_DESCENT:
+            status  = self._arm_status
+            timeout = self.get_parameter('motion_timeout').value
+            if status == 'SUCCEEDED':
+                self.get_logger().info('ADIM 4a ✓ Kavrama yüksekliğine ulaşıldı.')
+                # Önce bir kez daha aç (tam pozisyon hizalaması)
+                self._send_gripper('open_span', span=self._open_span())
                 self._grasp_phase = 'OPEN'
-                self._grab_start_time = self._now()
-                open_span = self._get_gripper_open_span()
-                self._send_gripper_command('open_span', target_span=open_span)
-                self.get_logger().info(
-                    f'At grasp height. Opening fingers to {open_span:.3f}m, then closing...'
-                )
-            elif self._arm_status in ['ABORTED', 'REJECTED']:
-                if self._descent_retry_count == 0:
-                    # LIN basarisiz — PTP ile tekrar dene
-                    self.get_logger().warning(
-                        'LIN descent failed. Retrying with PTP planner...'
-                    )
-                    grasp_pose = self._compute_average_pose()
-                    grasp_pose.pose.position.z = self._compute_grasp_z()
-                    self._send_target(
-                        grasp_pose.pose.position.x,
-                        grasp_pose.pose.position.y,
-                        grasp_pose.pose.position.z,
-                        planner_type='PTP',
-                        orientation=grasp_pose.pose.orientation,
-                    )
-                    self._descent_retry_count = 1
-                    self._motion_start_time = self._now()
-                else:
-                    self.get_logger().error('Descent failed (LIN + PTP). Returning HOME...')
-                    self._send_home()
-            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Descent timeout, returning HOME...')
-                self._send_home()
+                self._step  = Step.GRASPING
+                self._t_step = self._now()
 
-        # --- GRASPING ---
-        elif self._state == State.GRASPING:
-            if self._grasp_phase == 'OPEN':
-                if self._elapsed_seconds(self._grab_start_time) > self.get_parameter('gripper_adjust_seconds').value:
-                    grasp_span = self._get_gripper_grasp_span()
-                    target_angle = span_to_joint_angle(grasp_span)
-                    steps = compute_gripper_steps(
-                        current_theta=span_to_joint_angle(self._get_gripper_open_span()),
-                        target_theta=target_angle,
-                        num_steps=self.get_parameter('gripper_close_steps').value,
-                    )
-                    self.get_logger().info(
-                        f'Closing on box: span={grasp_span:.3f}m, '
-                        f'angle={target_angle:.3f}rad, steps={len(steps)}'
-                    )
-                    self._send_gripper_command('close_steps', target_span=grasp_span)
-                    self._grasp_phase = 'CLOSING'
-                    self._grab_start_time = self._now()
-            elif self._grasp_phase == 'CLOSING':
-                if self._elapsed_seconds(self._grab_start_time) > self.get_parameter('gripper_grasp_seconds').value:
-                    self.get_logger().info('Gripper close finished. Attaching object and retreating...')
-                    self._attach_object_to_gripper("grasped_box")
-                    avg = self._compute_average_pose()
+            elif status in ('ABORTED', 'REJECTED'):
+                if self._descent_retry == 0:
+                    self.get_logger().warning('LIN iniş başarısız, PTP ile tekrar deneniyor…')
                     grasp_z = self._compute_grasp_z()
-                    retreat_z = grasp_z + self.get_parameter('retreat_z_offset').value
-                    self.get_logger().info(f'Retreating LIN to z={retreat_z:.3f}')
-                    self._send_target(
-                        avg.pose.position.x,
-                        avg.pose.position.y,
-                        retreat_z,
-                        planner_type='LIN',
-                        orientation=avg.pose.orientation,
+                    self._ik_send(
+                        self._grasp_x, self._grasp_y, grasp_z,
+                        planner='ompl/RRTConnect',
+                        orientation=_GRIPPER_DOWN)
+                    self._descent_retry = 1
+                    self._t_step = self._now()
+                else:
+                    self.get_logger().error('İniş başarısız → HOME')
+                    self._go_home_recovery()
+
+            elif self._elapsed(self._t_step) > timeout:
+                self.get_logger().error('İniş zaman aşımı → HOME')
+                self._go_home_recovery()
+
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 4b — Kavrama işlemi (adımlı gripper kapanışı + attach)
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.GRASPING:
+            adj_wait   = self.get_parameter('gripper_adjust_seconds').value
+            grasp_wait = self.get_parameter('gripper_grasp_seconds').value
+
+            if self._grasp_phase == 'OPEN':
+                if self._elapsed(self._t_step) >= adj_wait:
+                    grasp_sp = self._grasp_span()
+                    self.get_logger().info(
+                        f'ADIM 4b: Gripper kapanıyor → {grasp_sp:.3f} m '
+                        f'({self.get_parameter("gripper_close_steps").value} adım)')
+                    self._send_gripper('close_steps', span=grasp_sp)
+                    self._grasp_phase = 'CLOSING'
+                    self._t_step = self._now()
+
+            elif self._grasp_phase == 'CLOSING':
+                if self._elapsed(self._t_step) >= grasp_wait:
+                    self.get_logger().info('ADIM 4b ✓ Gripper kapalı. Kutu eklendi.')
+                    self._attach_box()
+
+                    # ──────────────────────────────────────────────────
+                    # ADIM 4c — Yükseliş IK çözümü (LIN, gripper-down)
+                    # ──────────────────────────────────────────────────
+                    grasp_z = self._compute_grasp_z()
+                    lift_z  = self._hover_z(grasp_z)
+                    self.get_logger().info(
+                        f'ADIM 4c: Yükseliş IK üretiliyor → tcp=({self._grasp_x:.3f},'
+                        f'{self._grasp_y:.3f},{lift_z:.3f}) [gripper-down LIN]')
+                    self._ik_send(
+                        self._grasp_x, self._grasp_y, lift_z,
+                        planner='LIN',
+                        orientation=_GRIPPER_DOWN,
                     )
-                    self._state = State.RETREATING
-                    self._grasp_phase = None
-                    self._motion_start_time = self._now()
+                    self._step  = Step.GRASP_LIFT
+                    self._t_step = self._now()
+                    self._retreat_retry = 0
 
-        # --- RETREATING ---
-        elif self._state == State.RETREATING:
-            if self._arm_status == 'SUCCEEDED':
-                place_x = self.get_parameter('place_x').value
-                place_y = self.get_parameter('place_y').value
-                place_z = self.get_parameter('place_z').value + self.get_parameter('approach_z_offset').value
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 4c — Yükseliş yürütme
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.GRASP_LIFT:
+            status  = self._arm_status
+            timeout = self.get_parameter('motion_timeout').value
+            if status == 'SUCCEEDED':
+                self.get_logger().info('ADIM 4c ✓ Hover\'a geri döndü (kutuyla).')
+
+                # ──────────────────────────────────────────────────────
+                # ADIM 5 — Home IK çözümü (joint-space PTP, düşük hız)
+                # ──────────────────────────────────────────────────────
                 self.get_logger().info(
-                    f'Retreat OK. Moving PTP to place hover ({place_x:.2f},{place_y:.2f},{place_z:.2f})'
+                    'ADIM 5: Home IK üretiliyor → joint-space PTP (home_with_box)')
+                self._step = Step.HOME_WITH_BOX
+                self._send_home(with_box=True)
+
+            elif status in ('ABORTED', 'REJECTED'):
+                self._retreat_retry += 1
+                if self._retreat_retry < 3:
+                    self.get_logger().warning(
+                        f'Yükseliş başarısız ({self._retreat_retry}/3), tekrar…')
+                    grasp_z = self._compute_grasp_z()
+                    self._ik_send(
+                        self._grasp_x, self._grasp_y,
+                        self._hover_z(grasp_z),
+                        planner='ompl/RRTConnect',
+                        orientation=_GRIPPER_DOWN)
+                    self._t_step = self._now()
+                else:
+                    self.get_logger().error('Yükseliş başarısız → detach + HOME')
+                    self._detach_box()
+                    self._go_home_recovery()
+
+            elif self._elapsed(self._t_step) > timeout:
+                self.get_logger().error('Yükseliş zaman aşımı → detach + HOME')
+                self._detach_box()
+                self._go_home_recovery()
+
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 5 — Home yürütme (kutuyla)
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.HOME_WITH_BOX:
+            status  = self._arm_status
+            timeout = self.get_parameter('motion_timeout').value
+            if status == 'SUCCEEDED':
+                self.get_logger().info('ADIM 5 ✓ Home pozisyonuna ulaşıldı (kutuyla).')
+
+                # ──────────────────────────────────────────────────────
+                # ADIM 6a — Bırakma IK çözümü (tcp → yere inme)
+                # ──────────────────────────────────────────────────────
+                drop_z = self._compute_drop_z()
+                self.get_logger().info(
+                    f'ADIM 6a: Yere bırakma IK üretiliyor → tcp=({self._home_ee_x:.3f},'
+                    f'{self._home_ee_y:.3f},{drop_z:.3f}) [OMPL]')
+                self._ik_send(
+                    self._home_ee_x, self._home_ee_y, drop_z,
+                    planner='ompl/RRTConnect',
+                    orientation=self._home_ee_orient,
                 )
-                self._send_target(place_x, place_y, place_z, planner_type='PTP')
-                self._state = State.MOVING_TO_PLACE
-                self._motion_start_time = self._now()
-            elif self._arm_status in ['ABORTED', 'REJECTED']:
-                self.get_logger().warning('LIN retreat failed, falling back to PTP retreat')
-                avg = self._compute_average_pose()
-                retreat_z = self._compute_grasp_z() + self.get_parameter('retreat_z_offset').value
-                self._send_target(
-                    avg.pose.position.x, avg.pose.position.y, retreat_z,
-                    planner_type='PTP', orientation=avg.pose.orientation)
-                self._motion_start_time = self._now()
-            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Retreat timeout, detach + HOME')
-                self._detach_object_from_gripper("grasped_box")
-                self._send_home()
+                self._step  = Step.PLACE_DESCENT
+                self._t_step = self._now()
 
-        # --- RETURNING_HOME_WITH_BOX ---
-        elif self._state == State.RETURNING_HOME_WITH_BOX:
-            if self._arm_status == 'SUCCEEDED':
-                self.get_logger().info('Home pozisyonuna ulaşıldı. Kutu bırakılıyor...')
-                self._send_gripper_command('open')
-                self._state = State.DROPPING_AT_HOME
-                self._grab_start_time = self._now()
-            elif self._arm_status in ['ABORTED', 'REJECTED']:
-                self.get_logger().error('Home hareketi başarısız. Gripper açılıyor...')
-                self._send_gripper_command('open')
-                self._state = State.DROPPING_AT_HOME
-                self._grab_start_time = self._now()
-            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Home hareketi zaman aşımı. Gripper açılıyor...')
-                self._send_gripper_command('open')
-                self._state = State.DROPPING_AT_HOME
-                self._grab_start_time = self._now()
+            elif status in ('ABORTED', 'REJECTED'):
+                self.get_logger().error('Home hareketi başarısız → detach + HOME')
+                self._detach_box()
+                self._send_gripper('open')
+                self._go_home_recovery()
 
-        # --- DROPPING_AT_HOME ---
-        elif self._state == State.DROPPING_AT_HOME:
-            if self._elapsed_seconds(self._grab_start_time) > self.get_parameter('grab_wait_seconds').value:
-                self.get_logger().info('Kutu bırakıldı. IDLE.')
-                self._state = State.IDLE
-                self._confirmed_detections = []
-                self._object_dimensions = None
+            elif self._elapsed(self._t_step) > timeout:
+                self.get_logger().error('Home hareketi zaman aşımı → detach + HOME')
+                self._detach_box()
+                self._send_gripper('open')
+                self._go_home_recovery()
 
-        # --- MOVING_TO_PLACE ---
-        elif self._state == State.MOVING_TO_PLACE:
-            if self._arm_status == 'SUCCEEDED':
-                # Descend to place_drop_z with LIN (place_z was the hover height above the target)
-                place_drop_z = self.get_parameter('place_drop_z').value
-                place_x = self.get_parameter('place_x').value
-                place_y = self.get_parameter('place_y').value
-                self.get_logger().info(f'Placing: descending to z={place_drop_z:.3f}')
-                self._send_target(
-                    place_x, place_y, place_drop_z,
-                    planner_type='LIN',
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 6a — Bırakma yürütme
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.PLACE_DESCENT:
+            status  = self._arm_status
+            timeout = self.get_parameter('motion_timeout').value
+            if status == 'SUCCEEDED':
+                self.get_logger().info('ADIM 6a ✓ Bırakma yüksekliğine ulaşıldı.')
+
+                # ──────────────────────────────────────────────────────
+                # ADIM 6b — Gripper aç + detach
+                # ──────────────────────────────────────────────────────
+                self.get_logger().info('ADIM 6b: Gripper açılıyor, kutu bırakılıyor.')
+                self._detach_box()
+                self._send_gripper('open')
+                self._step  = Step.RELEASING
+                self._t_step = self._now()
+
+            elif status in ('ABORTED', 'REJECTED'):
+                self.get_logger().warning('Bırakma yürütme başarısız — yerinde bırakılıyor.')
+                self._detach_box()
+                self._send_gripper('open')
+                self._step  = Step.RELEASING
+                self._t_step = self._now()
+
+            elif self._elapsed(self._t_step) > timeout:
+                self.get_logger().error('Bırakma zaman aşımı — yerinde bırakılıyor.')
+                self._detach_box()
+                self._send_gripper('open')
+                self._step  = Step.RELEASING
+                self._t_step = self._now()
+
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 6b — Bırakma bekleme
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.RELEASING:
+            if self._elapsed(self._t_step) >= self.get_parameter('grab_wait_seconds').value:
+                self.get_logger().info('ADIM 6b ✓ Kutu bırakıldı.')
+
+                # ──────────────────────────────────────────────────────
+                # ADIM 6c — Çekilme IK çözümü (tcp → güvenli yükseklik)
+                # ──────────────────────────────────────────────────────
+                retreat_z = (self.get_parameter('ground_plane_z').value
+                             + self.get_parameter('drop_retreat_z').value)
+                self.get_logger().info(
+                    f'ADIM 6c: Çekilme IK üretiliyor → tcp=({self._home_ee_x:.3f},'
+                    f'{self._home_ee_y:.3f},{retreat_z:.3f}) [OMPL]')
+                self._ik_send(
+                    self._home_ee_x, self._home_ee_y, retreat_z,
+                    planner='ompl/RRTConnect',
+                    orientation=_GRIPPER_DOWN,
                 )
-                self._state = State.PLACING
-                self._motion_start_time = self._now()
-            elif self._arm_status in ['ABORTED', 'REJECTED']:
-                self.get_logger().error('Move to place failed, returning HOME...')
-                self._send_home()
-            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Move to place timeout, returning HOME...')
-                self._send_home()
+                self._step  = Step.PLACE_RETREAT
+                self._t_step = self._now()
 
-        # --- PLACING ---
-        elif self._state == State.PLACING:
-            if self._arm_status == 'SUCCEEDED':
-                self._state = State.RELEASING
-                self._grab_start_time = self._now()
-                self._detach_object_from_gripper("grasped_box")
-                self._send_gripper_command('open')
-                self.get_logger().info('Releasing object...')
-            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Place timeout, returning HOME...')
-                self._send_home()
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 6c — Çekilme yürütme
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.PLACE_RETREAT:
+            status  = self._arm_status
+            timeout = self.get_parameter('motion_timeout').value
+            if status == 'SUCCEEDED':
+                self.get_logger().info('ADIM 6c ✓ Çekilme tamamlandı.')
+                self._finish()
+            elif status in ('ABORTED', 'REJECTED') or self._elapsed(self._t_step) > timeout:
+                self.get_logger().warning('Çekilme başarısız/zaman aşımı → HOME')
+                self._go_home_recovery()
 
-        # --- RELEASING ---
-        elif self._state == State.RELEASING:
-            if self._elapsed_seconds(self._grab_start_time) > self.get_parameter('grab_wait_seconds').value:
-                self.get_logger().info('Operation COMPLETED!')
-                self._state = State.IDLE
-                self._completion_time = self._now()
-                # Nesne ve detection verilerini sifirla
-                self._confirmed_detections = []
-                self._object_dimensions = None
+        # ──────────────────────────────────────────────────────────────
+        # Kurtarma — HOME'a dön
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.RETURNING_HOME:
+            status  = self._arm_status
+            timeout = self.get_parameter('motion_timeout').value
+            if status == 'SUCCEEDED':
+                self.get_logger().info('HOME ✓ Görev tamamlandı → IDLE')
+                self._step = Step.IDLE
+                self._reset_state()
+            elif status in ('ABORTED', 'REJECTED'):
+                self.get_logger().warning('HOME hareketi başarısız, yeniden deneniyor…')
+                self._send_home(with_box=False)
+            elif self._elapsed(self._t_step) > timeout:
+                self.get_logger().error('HOME zaman aşımı → IDLE (zorla)')
+                self._step = Step.IDLE
+                self._reset_state()
 
-        # --- RETURNING_HOME ---
-        elif self._state == State.RETURNING_HOME:
-            if self._arm_status == 'SUCCEEDED':
-                self.get_logger().info('Back at HOME.')
-                self._state = State.IDLE
-                self._confirmed_detections = []
-                self._object_dimensions = None
-            elif self._elapsed_seconds(self._motion_start_time) > self.get_parameter('motion_timeout').value:
-                self.get_logger().error('Return home timeout, forcing IDLE')
-                self._state = State.IDLE
+        self._pub_status()
 
-        self._publish_status()
+    # ------------------------------------------------------------------
+    # Kurtarma / Reset
+    # ------------------------------------------------------------------
+
+    def _go_home_recovery(self):
+        self._step = Step.RETURNING_HOME
+        self._send_home(with_box=False)
+
+    def _finish(self):
+        """Başarılı görev sonu: home'a dön ve IDLE'a geç."""
+        self.get_logger().info('Pipeline tamamlandı — HOME\'a dönülüyor.')
+        self._step = Step.RETURNING_HOME
+        self._send_home(with_box=False)
+
+    def _reset_state(self):
+        self._confirmed_detections = []
+        self._last_detection       = None
+        self._object_dimensions    = None
+        self._hover_dim_samples    = 0
+        self._pick_attempts        = 0
+        self._descent_retry        = 0
+        self._retreat_retry        = 0
+        self._grasp_phase          = None
+        self._grasp_x              = 0.0
+        self._grasp_y              = 0.0
 
 
 def main(args=None):

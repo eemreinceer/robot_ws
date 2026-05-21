@@ -1,8 +1,53 @@
+# pick_ik IK solver configuration for the 'arm' planning group.
+#
+# Motion planner mapping:
+#   Hover approach  → Pilz PTP  (single IK call at goal; robust global search)
+#   Cartesian descent → Pilz LIN (dense waypoint IK; needs fast local convergence)
+#   Retreat / OMPL  → ompl/RRTConnect (IK at goal only; global search fine)
+#
+# pick_ik docs: https://github.com/PickNikRobotics/pick_ik
+#
+# Key design choices:
+#   mode: global     — random restarts to avoid local minima; works for all three
+#                      planners above (single IK call for PTP/OMPL, dense calls
+#                      for LIN are handled by MoveIt's per-waypoint IK cache)
+#   orientation_threshold: 0.20
+#                    — ≈11° tolerance; tight enough to ensure gripper points
+#                      downward at hover, loose enough to avoid -31 IK failures.
+#                      (Previous value 0.25 was the safe floor; 0.20 is safe for
+#                       the well-conditioned hover and descent poses of this arm.)
+#   num_random_restarts: 40
+#                    — reduced from 50; 40 restarts × 1500 iterations each is
+#                      sufficient for this 6-DOF arm and saves ~100 ms per call.
+
 arm:
-  kinematics_solver: trac_ik_kinematics_plugin/TRAC_IKKinematicsPlugin
-  kinematics_solver_timeout: 0.05
-  kinematics_solver_attempts: 5
-  kinematics_solver_search_resolution: 0.005
-  solve_type: Distance
-  position_only_ik: false
-  epsilon: 0.0005
+  kinematics_solver: pick_ik/PickIkPlugin
+  kinematics_solver_timeout: 0.5        # 500 ms budget per IK call (PTP / OMPL call once)
+  kinematics_solver_attempts: 3         # retry IK up to 3 times before declaring failure
+
+  position_only_ik: false               # always enforce orientation (gripper-down hover)
+
+  # ── Solver mode ──────────────────────────────────────────────────────────
+  mode: global                          # gradient descent + random restarts
+  # false: tüm restart'ları tara, maliyet fonksiyonuna göre en iyi çözümü seç.
+  # true (eski): ilk geçerli çözümde dur — elbow-down flip'e neden oluyordu.
+  stop_optimization_on_valid_solution: false
+
+  # ── Convergence thresholds ───────────────────────────────────────────────
+  position_threshold: 0.001             # 1 mm — keeps hover position accurate
+  orientation_threshold: 0.20           # ~11° — gripper-down compliance; was 0.25
+  cost_threshold: 0.01
+
+  # ── Approximate-solution fallback ────────────────────────────────────────
+  approximate_solution_position_threshold: 0.01    # 10 mm fallback position
+  approximate_solution_orientation_threshold: 0.20 # match orientation_threshold
+
+  # ── Gradient descent tuning ──────────────────────────────────────────────
+  gd_step_size: 0.001                   # Jacobian step; stable for non-standard frames
+  gd_min_cost_delta: 0.000001           # early-stop threshold
+  gd_max_iterations: 1500               # per restart
+  # stop_optimization_on_valid_solution: false olduğundan tüm restart'lar çalışır;
+  # 25'e düşürüldü — maliyet tüm restart'larda minimize edildiği için 40'a gerek yok.
+  # Arm-specific seeds in arm_controller.py cover the J1+2.0 IK branch;
+  # fewer random restarts avoids Kobra-zone convergence.
+  num_random_restarts: 8

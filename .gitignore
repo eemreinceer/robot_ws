@@ -18,6 +18,7 @@ package-lock.json
 .DS_Store
 .vscode/
 .idea/
+.cursor/
 *.orig
 *~
 .claude/

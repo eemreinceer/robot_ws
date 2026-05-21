@@ -7,7 +7,7 @@ arm_controller_node:
     use_sim_time: true
     planning_group: "arm"
     base_frame: "world"
-    target_frame: "base_link"
+    target_frame: "world"
     planning_time: 5.0
     velocity_scaling: 0.3
     acceleration_scaling: 0.1
@@ -15,6 +15,7 @@ arm_controller_node:
     arm_joints: ["Joint_1", "Joint_2", "Joint_3", "Joint_4", "Joint_5", "Joint_6"]
     planning_pipeline: "pilz_industrial_motion_planner"
     planner_id: "LIN"
+    validate_ik_with_fk: false      # Custom FK model has wrong DH params; pick_ik via KDL is authoritative
     ik_fk_tolerance_m: 0.02
     ik_avoid_collisions: true
 
@@ -72,7 +73,7 @@ coordinator_node:
     confirmation_tolerance: 0.15
     detection_timeout: 15.0
     # Cartesian approach & descent
-    approach_z_offset: 0.20        # Nesne uzerinden 20cm yukari hover
+    approach_z_offset: 0.15        # Nesne uzerinden 15cm yukari hover (v3)
     descent_velocity_scale: 0.1   # Cartesian iniste %10 hiz
     grab_wait_seconds: 0.5
     hover_wait_seconds: 3.0
@@ -87,18 +88,23 @@ coordinator_node:
     default_grasp_z_offset: 0.08  # fallback (nesne boyutu alinamazsa)
     grasp_height_fraction: 0.30   # 0.50=merkez, 0.30=merkezin %20 altı (yerden %30)
     ground_plane_z: 0.025         # kutunun oturduğu zemin z (vision_node ile tutarli)
-    gripper_tip_offset: 0.132     # Link_6'dan parmak temas dilimine mesafe (URDF/STL ile dogrulandi)
-    # Place pozisyonu
+    gripper_tip_offset: 0.0       # tcp = IK ucu, zaten temas noktasında (Link_6_to_tcp fixed joint: 0.132m)
+    # Home drop parametreleri (v3 — kutu home'da yere bırakılır)
+    drop_lower_z_offset: 0.03    # zemine bu kadar yakin indir (kutu alt yuzeyi)
+    drop_retreat_z: 0.15         # birakma sonrasi guvenli geri cekilme yuksekligi
+    home_with_box_velocity_scale: 0.15  # kutuyla donerken dusuk hiz (%15)
+    # Place pozisyonu (DEPRECATED — home-based drop kullaniliyor)
+    # Geriye uyumluluk icin parametreler kalıyor ama kullanilmiyor.
     place_x: 0.40
     place_y: -0.20
-    place_z: 0.15       # hover height above place target (MOVING_TO_PLACE)
-    place_drop_z: 0.05  # final descent height for object release (PLACING)
-    motion_timeout: 20.0
+    place_z: 0.15
+    place_drop_z: 0.05
+    motion_timeout: 45.0
     # Gripper adaptasyonu
     safety_margin_m: 0.020         # hover açıklığı = kutu genişliği + 20mm
     grip_compression_ratio: 0.10   # grasp_span = kutu_genisligi * (1 - oran); 0.10 => 5cm kutu icin 45mm
     gripper_grasp_span_m: -1.0     # -1 = oran modunu kullan (sabit deger > 0 ise o kullanilir)
-    gripper_finger_length: 0.065   # 6.5cm
+    gripper_finger_length: 0.110   # URDF pivot-to-tip (gripper_fk._FINGER_LENGTH)
     gripper_base_offset: 0.025    # 2.5cm
     # Adimli kavrama
     gripper_close_steps: 5

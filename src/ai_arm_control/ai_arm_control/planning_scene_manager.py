@@ -19,6 +19,43 @@ from std_msgs.msg import Header, String
 
 
 class PlanningSceneManager(Node):
+    ROBOT_LINKS = [
+        'base_link', 'Link_1', 'Link_2', 'Link_3',
+        'Link_4', 'Link_5', 'Link_6',
+        'Gripper_link1', 'Gripper_link2',
+    ]
+
+    # Keep this in sync with my_robot.srdf disable_collisions entries that
+    # involve links present in the ACM below.
+    ALLOWED_SELF_COLLISION_PAIRS = {
+        ('base_link', 'Link_1'),
+        ('Link_1', 'Link_2'),
+        ('Link_2', 'Link_3'),
+        ('Link_3', 'Link_4'),
+        ('Link_4', 'Link_5'),
+        ('Link_5', 'Link_6'),
+        ('Link_6', 'Gripper_link1'),
+        ('Link_6', 'Gripper_link2'),
+        ('Gripper_link1', 'Gripper_link2'),
+        ('base_link', 'Link_2'),
+        ('Link_1', 'Link_3'),
+        ('Link_1', 'Gripper_link1'),
+        ('Link_1', 'Gripper_link2'),
+        ('Link_2', 'Link_4'),
+        ('Link_2', 'Gripper_link1'),
+        ('Link_2', 'Gripper_link2'),
+        ('Link_3', 'Link_5'),
+        ('Link_4', 'Link_6'),
+        ('Link_5', 'Gripper_link1'),
+        ('Link_5', 'Gripper_link2'),
+        ('base_link', 'Gripper_link1'),
+        ('base_link', 'Gripper_link2'),
+        ('Link_1', 'Link_4'),
+        ('Link_1', 'Link_5'),
+        ('Link_1', 'Link_6'),
+        ('Link_2', 'Link_6'),
+    }
+
     def __init__(self):
         super().__init__('planning_scene_manager')
 
@@ -41,6 +78,27 @@ class PlanningSceneManager(Node):
         self.create_timer(1.0 / rate, self._publish_scene)
 
         self.get_logger().info('Planning Scene Manager baslatildi!')
+
+    def _build_allowed_collision_matrix(self):
+        """Allow ground contact without wiping SRDF self-collision exemptions."""
+        all_names = self.ROBOT_LINKS + ['ground_plane']
+        allowed_pairs = {
+            frozenset(pair) for pair in self.ALLOWED_SELF_COLLISION_PAIRS
+        }
+        allowed_pairs.update(
+            frozenset((link, 'ground_plane')) for link in all_names
+        )
+
+        acm = AllowedCollisionMatrix()
+        acm.entry_names = all_names
+        for row_name in all_names:
+            entry = AllowedCollisionEntry()
+            entry.enabled = [
+                row_name == col_name or frozenset((row_name, col_name)) in allowed_pairs
+                for col_name in all_names
+            ]
+            acm.entry_values.append(entry)
+        return acm
 
     def _publish_scene(self):
         """Zemini MoveIt planning scene'e ekle."""
@@ -73,28 +131,7 @@ class PlanningSceneManager(Node):
         for aco in self._attached_objects.values():
             scene.robot_state.attached_collision_objects.append(aco)
 
-        # ACM: ground_plane is allowed to "collide" with all robot links.
-        # Without this, MoveIt rejects plans where any link's AABB touches z≈0
-        # (common at workspace extremes like x=0.5, y=0.2).
-        robot_links = [
-            'base_link', 'Link_1', 'Link_2', 'Link_3',
-            'Link_4', 'Link_5', 'Link_6',
-            'Gripper_link1', 'Gripper_link2',
-        ]
-        all_names = robot_links + ['ground_plane']
-        acm = AllowedCollisionMatrix()
-        acm.entry_names = all_names
-        gp_idx = all_names.index('ground_plane')
-        for i, name in enumerate(all_names):
-            entry = AllowedCollisionEntry()
-            if name == 'ground_plane':
-                entry.enabled = [True] * len(all_names)
-            else:
-                enabled = [False] * len(all_names)
-                enabled[gp_idx] = True
-                entry.enabled = enabled
-            acm.entry_values.append(entry)
-        scene.allowed_collision_matrix = acm
+        scene.allowed_collision_matrix = self._build_allowed_collision_matrix()
 
         self._scene_pub.publish(scene)
 
