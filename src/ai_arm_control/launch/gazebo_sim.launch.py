@@ -9,7 +9,10 @@ from launch.actions import (
     RegisterEventHandler,
     SetEnvironmentVariable,
     TimerAction,
+    DeclareLaunchArgument,
 )
+from launch.substitutions import LaunchConfiguration
+from launch.conditions import IfCondition, UnlessCondition
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
@@ -227,8 +230,10 @@ def generate_launch_description():
         parameters=[{'use_sim_time': True, 'ground_plane_z': 0.0}], output='screen',
     )
 
-    # AI Nodes
-    params_file = os.path.join(ai_arm_pkg_dir, 'config', 'ai_arm_params.yaml')
+    # AI Nodes — params_file launch argümanı ile override edilebilir
+    # (default: paket içindeki ai_arm_params.yaml).
+    default_params_file = os.path.join(ai_arm_pkg_dir, 'config', 'ai_arm_params.yaml')
+    params_file = LaunchConfiguration('params_file')
     vision_node = Node(
         package='ai_arm_control', executable='vision_node',
         parameters=[params_file, {'use_sim_time': True}], output='screen',
@@ -240,6 +245,67 @@ def generate_launch_description():
     coordinator_node = Node(
         package='ai_arm_control', executable='coordinator_node',
         parameters=[params_file, {'use_sim_time': True}], output='screen',
+        condition=UnlessCondition(LaunchConfiguration('use_bt')),
+    )
+
+    use_sim_time_param = {'use_sim_time': True}
+    use_bt_condition = IfCondition(LaunchConfiguration('use_bt'))
+
+    bt_executor_node = Node(
+        package='ai_arm_bt',
+        executable='bt_executor',
+        name='bt_executor',
+        output='screen',
+        parameters=[{'use_sim_time': True}],
+        condition=use_bt_condition,
+    )
+    move_to_pose_server_node = Node(
+        package='ai_arm_control',
+        executable='move_to_pose_server',
+        name='move_to_pose_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    move_cartesian_relative_server_node = Node(
+        package='ai_arm_control',
+        executable='move_cartesian_relative_server',
+        name='move_cartesian_relative_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    move_to_named_target_server_node = Node(
+        package='ai_arm_control',
+        executable='move_to_named_target_server',
+        name='move_to_named_target_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    set_gripper_span_server_node = Node(
+        package='ai_arm_control',
+        executable='set_gripper_span_server',
+        name='set_gripper_span_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    attach_object_server_node = Node(
+        package='ai_arm_control',
+        executable='attach_object_server',
+        name='attach_object_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    detach_object_server_node = Node(
+        package='ai_arm_control',
+        executable='detach_object_server',
+        name='detach_object_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
     )
 
     # RViz - with MoveIt parameters so it can show robot model and planning
@@ -255,9 +321,23 @@ def generate_launch_description():
         ],
     )
 
+    use_bt_arg = DeclareLaunchArgument(
+        'use_bt',
+        default_value='false',
+        description='Behavior Tree executorunu coordinator yerine baslat'
+    )
+
+    params_file_arg = DeclareLaunchArgument(
+        'params_file',
+        default_value=default_params_file,
+        description='Parametre dosyasi yolu (vision, arm_controller, coordinator vs.)'
+    )
+
     return LaunchDescription([
         set_qt_platform, set_gz_resource_path,
-        robot_state_publisher, gazebo, spawn_robot, bridge, rviz_node,
+        use_bt_arg,
+        params_file_arg,
+        robot_state_publisher, gazebo, spawn_robot, bridge, #rviz_node,
         
         # After spawn: pre-load CM params (controller types) immediately,
         # then start JSB spawner after 8s (gives CM time to init hardware).
@@ -294,6 +374,13 @@ def generate_launch_description():
                     vision_node,
                     arm_controller_node,
                     coordinator_node,
+                    bt_executor_node,
+                    move_to_pose_server_node,
+                    move_cartesian_relative_server_node,
+                    move_to_named_target_server_node,
+                    set_gripper_span_server_node,
+                    attach_object_server_node,
+                    detach_object_server_node,
                 ],
             )
         ),

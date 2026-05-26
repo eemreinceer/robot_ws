@@ -1,20 +1,21 @@
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <Sequence name="PickAndPlace">
-      <Fallback>
+    <Fallback name="main_fallback">
+      <Sequence name="PickAndPlace">
         <DetectObject detection_topic="/detected_object" timeout_sec="15.0"
                       output_pose="{object_pose}"/>
-        <SubTree ID="RecoverySafe"/>
-      </Fallback>
-      <SubTree ID="Pick" object_pose="{object_pose}"/>
-      <SubTree ID="Place" object_pose="{object_pose}"/>
-      <MoveToNamedTarget action_name="move_to_named_target" target_name="home"/>
-    </Sequence>
+        <SubTree ID="Pick" object_pose="{object_pose}"/>
+        <SubTree ID="Place" object_pose="{object_pose}"/>
+        <MoveToNamedTarget action_name="move_to_named_target" target_name="home"/>
+      </Sequence>
+      <SubTree ID="RecoverySafe"/>
+    </Fallback>
   </BehaviorTree>
 
   <BehaviorTree ID="Pick">
     <Sequence>
-      <MoveToPose action_name="move_to_pose" planner_id="PTP"/>
+      <MoveToPose action_name="move_to_pose" planner_id="PTP"
+                  target_pose="{object_pose}" position_only="true"/>
       <SetGripperSpan action_name="set_gripper_span" span="0.08"/>
       <MoveCartesianRelative action_name="move_cartesian_relative"
                              delta_x="0.0" delta_y="0.0" delta_z="-0.15"/>
@@ -27,9 +28,9 @@
 
   <BehaviorTree ID="Place">
     <Sequence>
-      <MoveToPose action_name="move_to_pose" planner_id="PTP"/>
+      <MoveToNamedTarget action_name="move_to_named_target" target_name="home_with_box"/>
       <MoveCartesianRelative action_name="move_cartesian_relative"
-                             delta_x="0.0" delta_y="0.0" delta_z="-0.10"/>
+                             delta_x="0.0" delta_y="0.0" delta_z="-0.31"/>
       <DetachObject action_name="detach_object" object_id="grasped_box"/>
       <SetGripperSpan action_name="set_gripper_span" span="0.08"/>
       <MoveCartesianRelative action_name="move_cartesian_relative"

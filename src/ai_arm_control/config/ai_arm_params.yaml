@@ -1,5 +1,5 @@
-# AI Arm Control — Parametre Konfigürasyonu (v2)
-# Pilz Cartesian + Adaptif Gripper
+# AI Arm Control — Parametre Konfigürasyonu (v3)
+# Pilz Cartesian + Adaptif Gripper + Kamera tabanlı tespit
 
 # ---- Arm Controller Parametreleri ----
 arm_controller_node:
@@ -15,7 +15,7 @@ arm_controller_node:
     arm_joints: ["Joint_1", "Joint_2", "Joint_3", "Joint_4", "Joint_5", "Joint_6"]
     planning_pipeline: "pilz_industrial_motion_planner"
     planner_id: "LIN"
-    validate_ik_with_fk: false      # Custom FK model has wrong DH params; pick_ik via KDL is authoritative
+    validate_ik_with_fk: true
     ik_fk_tolerance_m: 0.02
     ik_avoid_collisions: true
 
@@ -25,6 +25,11 @@ vision_node:
     use_sim_time: true
     camera_topic: "/overhead_camera/image_raw"
 
+    # Nesne tespiti modu:
+    # "opencv_contour" = overhead kamera görüntüsünden HSV + kontur (varsayılan)
+    # "gz_model"       = Gazebo CLI üzerinden doğrudan model pozu (yedek)
+    object_detection_method: "opencv_contour"
+
     # HSV renk filtresi — Kırmızı nesne tespiti
     hsv_lower_h: 0
     hsv_lower_s: 120
@@ -33,28 +38,28 @@ vision_node:
     hsv_upper_s: 255
     hsv_upper_v: 255
 
-    # İkinci kırmızı aralığı (wrap-around)
+    # İkinci kırmızı aralığı (wrap-around: 170-180°)
     hsv_lower2_h: 170
     hsv_upper2_h: 180
 
-    # Minimum kontur alanı
+    # Minimum kontur alanı (piksel²) — küçük gürültüleri filtreler
     min_contour_area: 300
 
-    # Zemin düzlemi yüksekliği
-    ground_plane_z: 0.025
+    # Zemin düzlemi yüksekliği (Gazebo world z=0)
+    ground_plane_z: 0.0
 
-    # Fallback kamera konumu
-    fallback_camera_x: 0.5
-    fallback_camera_y: 0.0
-    fallback_camera_z: 1.0
-    fallback_camera_pitch: 0.0
+    # --- Kamera model parametreleri (ai_camera.sdf ile eşleşmeli) ---
+    # Kamera dünya çerçevesindeki pozisyonu
+    camera_x_world: 0.8
+    camera_y_world: 0.0
+    camera_z_world: 1.0
+    # Yatay görüş açısı (rad): ai_camera.sdf horizontal_fov=1.047 (≈60°)
+    camera_fov_h: 1.047
+    # Görüntü çözünürlüğü (piksel)
+    camera_width: 640
+    camera_height: 480
 
-    # Nesne boyutu tespiti yontemi
-    # "gz_model" = Gazebo CLI (simülasyon)
-    # "opencv_contour" = Gercek kamera (ileride)
-    object_detection_method: "gz_model"
-
-    # gz model polling (scene/info + fallback gz model -p)
+    # --- gz_model modu için Gazebo parametreleri (yedek) ---
     model_name: "true_red_box"
     model_link_name: "link"
     world_name: "empty"
@@ -63,7 +68,7 @@ vision_node:
     falling_z_threshold: 0.15
     workspace_x_min: 0.10
     workspace_x_max: 0.60
-    workspace_y_abs_max: 0.40
+    workspace_y_abs_max: 0.45  # piksel→dünya dönüşümünde ~1cm sapma olduğu için 0.40 sınırda kalan kutular silent reddediliyordu
 
 # ---- Coordinator Node Parametreleri ----
 coordinator_node:
@@ -72,9 +77,10 @@ coordinator_node:
     confirmation_count: 3
     confirmation_tolerance: 0.15
     detection_timeout: 15.0
-    # Cartesian approach & descent
-    approach_z_offset: 0.15        # Nesne uzerinden 15cm yukari hover (v3)
-    descent_velocity_scale: 0.1   # Cartesian iniste %10 hiz
+    # Approach & descent
+    min_grasp_z: 0.04        # TCP minimum kavrama yüksekliği — 5cm kutunun üstü 0.05m
+    approach_z_offset: 0.20  # Hover: nesnenin 20cm yukarısı
+    descent_velocity_scale: 0.1
     grab_wait_seconds: 0.5
     hover_wait_seconds: 3.0
     gripper_adjust_seconds: 2.0
@@ -83,30 +89,28 @@ coordinator_node:
     auto_restart: true
     stop_after_lift: false
     return_home_with_box: true
-    # Dinamik grasp: nesne yuksekligine gore ayarlanir
-    # grasp_z (Link_6) = ground_plane_z + height/2 + gripper_tip_offset
-    default_grasp_z_offset: 0.08  # fallback (nesne boyutu alinamazsa)
-    grasp_height_fraction: 0.30   # 0.50=merkez, 0.30=merkezin %20 altı (yerden %30)
-    ground_plane_z: 0.025         # kutunun oturduğu zemin z (vision_node ile tutarli)
-    gripper_tip_offset: 0.0       # tcp = IK ucu, zaten temas noktasında (Link_6_to_tcp fixed joint: 0.132m)
-    # Home drop parametreleri (v3 — kutu home'da yere bırakılır)
-    drop_lower_z_offset: 0.03    # zemine bu kadar yakin indir (kutu alt yuzeyi)
-    drop_retreat_z: 0.15         # birakma sonrasi guvenli geri cekilme yuksekligi
-    home_with_box_velocity_scale: 0.15  # kutuyla donerken dusuk hiz (%15)
-    # Place pozisyonu (DEPRECATED — home-based drop kullaniliyor)
-    # Geriye uyumluluk icin parametreler kalıyor ama kullanilmiyor.
+    # Dinamik grasp: nesne yüksekliğine göre
+    # grasp_z = ground_plane_z + box_height * fraction  (→ min_grasp_z ile sınırlanır)
+    default_grasp_z_offset: 0.04  # fallback (boyut alınamazsa)
+    grasp_height_fraction: 0.30   # 0.50=merkez, 0.30=alttan %30
+    ground_plane_z: 0.0           # Gazebo world zemini z=0
+    gripper_tip_offset: 0.0       # tcp = IK ucu (Link_6_to_tcp: 0.132m sabit joint)
+    # Home drop parametreleri
+    drop_lower_z_offset: 0.03
+    drop_retreat_z: 0.15
+    home_with_box_velocity_scale: 0.15
+    # Place pozisyonu (kullanılmıyor — home-based drop aktif)
     place_x: 0.40
     place_y: -0.20
     place_z: 0.15
     place_drop_z: 0.05
     motion_timeout: 45.0
     # Gripper adaptasyonu
-    safety_margin_m: 0.020         # hover açıklığı = kutu genişliği + 20mm
-    grip_compression_ratio: 0.10   # grasp_span = kutu_genisligi * (1 - oran); 0.10 => 5cm kutu icin 45mm
-    gripper_grasp_span_m: -1.0     # -1 = oran modunu kullan (sabit deger > 0 ise o kullanilir)
-    gripper_finger_length: 0.110   # URDF pivot-to-tip (gripper_fk._FINGER_LENGTH)
-    gripper_base_offset: 0.025    # 2.5cm
-    # Adimli kavrama
+    safety_margin_m: 0.020
+    grip_compression_ratio: 0.10
+    gripper_grasp_span_m: -1.0
+    gripper_finger_length: 0.110
+    gripper_base_offset: 0.025
     gripper_close_steps: 5
     gripper_step_delay_sec: 0.3
     retreat_z_offset: 0.12

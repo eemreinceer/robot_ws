@@ -83,27 +83,36 @@ class RobotLink:
 
 
 class CollisionChecker:
-    # Sphere-based link models based on URDF dimensions
-    # (local_z_offset, radius) - Each link has multiple spheres to cover its volume
-    # Reduced sizes to avoid false positives
+    # Sphere-based link models based on URDF geometry.
+    # (local_xyz_offset, radius) - Each link has multiple spheres to cover its volume.
     LINK_SPHERES = {
-        'base_link': [(0.04, 0.06)],
-        'Link_1':    [(0.04, 0.04), (0.12, 0.04)],
-        'Link_2':    [(0.08, 0.03), (0.20, 0.03), (0.30, 0.025)],
-        'Link_3':    [(0.05, 0.025), (0.15, 0.025)],
-        'Link_4':    [(0.05, 0.02), (0.10, 0.02)],
-        'Link_5':    [(0.06, 0.02), (0.12, 0.02)],
-        'Link_6':    [(0.01, 0.015)],
+        'base_link': [([0.0, 0.0, 0.04], 0.06)],
+        'Link_1':    [([0.0, 0.0, 0.04], 0.04), ([0.0, 0.0, 0.12], 0.04)],
+        'Link_2':    [([0.0, -0.10, 0.0], 0.03), ([0.0, -0.20, 0.0], 0.03), ([0.0, -0.30, 0.0], 0.025)],
+        'Link_3':    [([-0.08, 0.00, 0.03], 0.025), ([-0.16, 0.01, 0.06], 0.025), ([-0.23, 0.01, 0.09], 0.025)],
+        'Link_4':    [([0.0, 0.0, 0.04], 0.02), ([0.0, 0.0, 0.10], 0.02)],
+        'Link_5':    [([-0.03, 0.03, 0.012], 0.02), ([-0.06, 0.06, 0.012], 0.02)],
+        'Link_6':    [([0.0, 0.0, 0.01], 0.015)],
     }
 
-    # Adjacent links that are allowed to collide (physically connected)
+    # Adjacent and allowed collision pairs (must stay in sync with SRDF ACM)
     ADJACENT_PAIRS = {
         ('base_link', 'Link_1'),
-        ('Link_1', 'Link_2'),
-        ('Link_2', 'Link_3'),
-        ('Link_3', 'Link_4'),
-        ('Link_4', 'Link_5'),
+        ('Link_1', 'Link_2'), ('Link_1', 'Link_3'),
+        ('Link_2', 'Link_3'), ('Link_2', 'Link_4'),
+        ('Link_3', 'Link_4'), ('Link_3', 'Link_5'),
+        ('Link_4', 'Link_5'), ('Link_4', 'Link_6'),
         ('Link_5', 'Link_6'),
+        ('Link_6', 'Gripper_link1'), ('Link_6', 'Gripper_link2'),
+        ('Gripper_link1', 'Gripper_link2'),
+        # Base/Link_1 vs gripper: deep-reach and ground-level pick
+        ('base_link', 'Gripper_link1'), ('base_link', 'Gripper_link2'),
+        ('Link_1', 'Gripper_link1'), ('Link_1', 'Gripper_link2'),
+        # Link_1/Link_2 vs Link_6: folded arm configurations
+        ('Link_1', 'Link_6'), ('Link_2', 'Link_6'),
+        ('Link_2', 'Gripper_link1'), ('Link_2', 'Gripper_link2'),
+        # base_link vs Link_2/Link_3: skip pairs
+        ('base_link', 'Link_2'), ('base_link', 'Link_3'),
     }
 
     def __init__(self):
@@ -132,7 +141,7 @@ class CollisionChecker:
         for offset, radius in self.LINK_SPHERES['base_link']:
             spheres.append({
                 'link': 'base_link',
-                'center': np.array([0.0, 0.0, offset]),
+                'center': np.array(offset),
                 'radius': radius
             })
 
@@ -142,8 +151,7 @@ class CollisionChecker:
             link_name = f'Link_{i+1}'
             if link_name in self.LINK_SPHERES:
                 for offset, radius in self.LINK_SPHERES[link_name]:
-                    # Local sphere point in link frame (along Z axis)
-                    local_p = np.array([0, 0, offset, 1.0])
+                    local_p = np.array([offset[0], offset[1], offset[2], 1.0])
                     # Transform to world frame
                     global_p = T @ local_p
                     spheres.append({
@@ -205,19 +213,19 @@ class CollisionChecker:
 
 
     def check_trajectory_collision(self, trajectory: List[List[float]],
-                                     check_workspace: bool = True) -> Tuple[bool, int]:
+                                     check_workspace: bool = True) -> Tuple[bool, int, str]:
         """
         Tüm yorunge boyunca carpisma kontrolu yap.
 
         Returns:
-            (bool, int) - (carpisma_var_mi, carpisma_indeksi)
+            (bool, int, str) - (carpisma_var_mi, carpisma_indeksi, carpisma_mesaji)
         """
         for i, waypoint in enumerate(trajectory):
-            has_collision, _ = self.check_collision(waypoint, check_workspace)
+            has_collision, msg = self.check_collision(waypoint, check_workspace)
             if has_collision:
-                return True, i
+                return True, i, msg
 
-        return False, -1
+        return False, -1, ""
 
     def find_collision_free_path(self, start: List[float], end: List[float],
                                    obstacles: List[BoundingBox],
@@ -246,7 +254,7 @@ class CollisionChecker:
 
         for attempt in range(max_attempts):
             if attempt == 0:
-                trajectory = planner.plan_linear(start, end)
+                trajectory = planner.plan_linear(start, end, 2.0)
             elif attempt == 1:
                 trajectory = planner.plan_minimum_jerk(start, end, 2.0)
             else:
@@ -254,9 +262,12 @@ class CollisionChecker:
                 perturbed_end = [
                     end[j] + np.random.uniform(-alpha, alpha) for j in range(6)
                 ]
+                perturbed_end = planner._clamp_to_joint_limits(
+                    np.array(perturbed_end)
+                ).tolist()
                 trajectory = planner.plan_cubic_bezier(start, perturbed_end, 2.0)
 
-            has_collision, idx = self.check_trajectory_collision(trajectory)
+            has_collision, idx, _ = self.check_trajectory_collision(trajectory)
 
             if not has_collision:
                 self.clear_obstacles()
@@ -283,8 +294,8 @@ class CollisionChecker:
         min_distance = float('inf')
 
         for obs in self._obstacles:
-            obs_center = obs.box.center()
-            distance = np.linalg.norm(ee_pos - obs_center) - obs.box.volume()**(1/3)
+            closest = np.maximum(obs.box.min, np.minimum(ee_pos, obs.box.max))
+            distance = np.linalg.norm(ee_pos - closest)
             min_distance = min(min_distance, distance)
 
         return min_distance if min_distance != float('inf') else 0.0

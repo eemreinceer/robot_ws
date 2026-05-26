@@ -239,8 +239,8 @@ class TrajectoryPlanner:
             clamped_point = self._clamp_to_joint_limits(point)
             trajectory.append(clamped_point.tolist())
 
-        # Hiz/ivme limitlerini kontrol et; scaled_duration last_scaled_duration'da saklanir
-        self._scale_trajectory_for_limits(trajectory, duration)
+        trajectory, scaled_duration = self._scale_trajectory_for_limits(trajectory, duration)
+        self.last_scaled_duration = scaled_duration
         return trajectory
 
     def plan_quintic_bezier(self, start: List[float], end: List[float],
@@ -292,8 +292,8 @@ class TrajectoryPlanner:
             clamped_point = self._clamp_to_joint_limits(point)
             trajectory.append(clamped_point.tolist())
 
-        # Hiz/ivme limitlerini kontrol et; scaled_duration last_scaled_duration'da saklanir
-        self._scale_trajectory_for_limits(trajectory, duration)
+        trajectory, scaled_duration = self._scale_trajectory_for_limits(trajectory, duration)
+        self.last_scaled_duration = scaled_duration
         return trajectory
 
     def plan_linear(self, start: List[float], end: List[float],
@@ -328,8 +328,8 @@ class TrajectoryPlanner:
             clamped_point = self._clamp_to_joint_limits(point)
             trajectory.append(clamped_point.tolist())
 
-        # Hiz/ivme limitlerini kontrol et; scaled_duration last_scaled_duration'da saklanir
-        self._scale_trajectory_for_limits(trajectory, duration)
+        trajectory, scaled_duration = self._scale_trajectory_for_limits(trajectory, duration)
+        self.last_scaled_duration = scaled_duration
         return trajectory
 
     def plan_minimum_jerk(self, start: List[float], end: List[float],
@@ -370,8 +370,8 @@ class TrajectoryPlanner:
             clamped_point = self._clamp_to_joint_limits(point)
             trajectory.append(clamped_point.tolist())
 
-        # Hiz/ivme limitlerini kontrol et; scaled_duration last_scaled_duration'da saklanir
-        self._scale_trajectory_for_limits(trajectory, duration)
+        trajectory, scaled_duration = self._scale_trajectory_for_limits(trajectory, duration)
+        self.last_scaled_duration = scaled_duration
         return trajectory
 
     def compute_trajectory_velocities(self, trajectory: List[List[float]],

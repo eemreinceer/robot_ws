@@ -200,6 +200,14 @@
     </collision>
   </gazebo>
 
+  <!-- TCP: iki parmak arası kavrama merkezi (Link_6 yerel z ekseni boyunca) -->
+  <link name="tcp"/>
+  <joint name="Link_6_to_tcp" type="fixed">
+    <parent link="Link_6"/>
+    <child link="tcp"/>
+    <origin xyz="0 0 0.132" rpy="0 0 0"/>
+  </joint>
+
   <!-- ============ ros2_control Hardware Interface ============ -->
   <ros2_control name="GazeboSimSystem" type="system">
     <hardware>
@@ -214,34 +222,42 @@
       <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
       <state_interface name="position"/>
       <state_interface name="velocity"/>
+      <param name="initial_position">1.5708</param>
     </joint>
     <joint name="Joint_2">
       <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
+      <param name="initial_position">0.0</param>
     </joint>
     <joint name="Joint_3">
       <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
+      <param name="initial_position">0.0</param>
     </joint>
     <joint name="Joint_4">
       <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
+      <param name="initial_position">0.0</param>
     </joint>
     <joint name="Joint_5">
       <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
+      <param name="initial_position">0.0</param>
     </joint>
     <joint name="Joint_6">
       <command_interface name="position"><param name="min">-3.14</param><param name="max">3.14</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
+      <param name="initial_position">0.0</param>
     </joint>
     <joint name="Gripper_joint1">
       <command_interface name="position"><param name="min">-0.6981</param><param name="max">0.0873</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
+      <param name="initial_position">-0.6981</param>
     </joint>
     <joint name="Gripper_joint2">
       <command_interface name="position"><param name="min">-0.6981</param><param name="max">0.0873</param></command_interface>
       <state_interface name="position"/><state_interface name="velocity"/>
+      <param name="initial_position">-0.6981</param>
     </joint>
   </ros2_control>
 

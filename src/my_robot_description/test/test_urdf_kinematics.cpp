@@ -35,13 +35,13 @@ TEST_F(URDFKinematicsTest, JointLimitsMatchConfiguration) {
 
   auto j2 = model.getJoint("Joint_2");
   ASSERT_NE(j2, nullptr);
-  EXPECT_NEAR(j2->limits->lower, -1.57, 1e-3);
-  EXPECT_NEAR(j2->limits->upper,  1.57, 1e-3);
+  EXPECT_NEAR(j2->limits->lower, -3.14, 1e-3);
+  EXPECT_NEAR(j2->limits->upper,  3.14, 1e-3);
 
   auto j3 = model.getJoint("Joint_3");
   ASSERT_NE(j3, nullptr);
-  EXPECT_NEAR(j3->limits->lower, -1.57, 1e-3);
-  EXPECT_NEAR(j3->limits->upper,  1.57, 1e-3);
+  EXPECT_NEAR(j3->limits->lower, -3.14, 1e-3);
+  EXPECT_NEAR(j3->limits->upper,  3.14, 1e-3);
 
   auto j4 = model.getJoint("Joint_4");
   ASSERT_NE(j4, nullptr);
@@ -50,8 +50,8 @@ TEST_F(URDFKinematicsTest, JointLimitsMatchConfiguration) {
 
   auto j5 = model.getJoint("Joint_5");
   ASSERT_NE(j5, nullptr);
-  EXPECT_NEAR(j5->limits->lower, -1.57, 1e-3);
-  EXPECT_NEAR(j5->limits->upper,  1.57, 1e-3);
+  EXPECT_NEAR(j5->limits->lower, -3.14, 1e-3);
+  EXPECT_NEAR(j5->limits->upper,  3.14, 1e-3);
 
   auto j6 = model.getJoint("Joint_6");
   ASSERT_NE(j6, nullptr);

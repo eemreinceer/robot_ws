@@ -1,6 +1,6 @@
 cartesian_limits:
-  max_trans_vel: 0.25
-  max_trans_acc: 0.5
-  max_trans_dec: -1.0
-  max_rot_vel: 0.785
-  max_rot_acc: 1.57
+  max_trans_vel: 0.10   # lowered from 0.25 — slower LIN keeps joint velocities within limits
+  max_trans_acc: 0.20   # lowered from 0.50 — gentler acceleration
+  max_trans_dec: -0.40  # lowered magnitude from -1.0
+  max_rot_vel: 0.50     # lowered from 0.785 (~45°/s instead of ~45°/s)
+  max_rot_acc: 1.00     # lowered from 1.57

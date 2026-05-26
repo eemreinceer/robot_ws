@@ -22,12 +22,18 @@ class PlanningSceneManager(Node):
     ROBOT_LINKS = [
         'base_link', 'Link_1', 'Link_2', 'Link_3',
         'Link_4', 'Link_5', 'Link_6',
+        # tcp: SRDF tip_link, AttachedCollisionObject.link_name='tcp'.
+        # URDF'de boş geometry — MoveIt zaten collision check'e dahil etmiyor;
+        # ACM tutarlılığı ve attached-object accounting için listeye dahil.
+        'tcp',
         'Gripper_link1', 'Gripper_link2',
     ]
 
     # Keep this in sync with my_robot.srdf disable_collisions entries that
     # involve links present in the ACM below.
+    # Must stay in sync with my_robot.srdf disable_collisions entries.
     ALLOWED_SELF_COLLISION_PAIRS = {
+        # Adjacent links
         ('base_link', 'Link_1'),
         ('Link_1', 'Link_2'),
         ('Link_2', 'Link_3'),
@@ -37,23 +43,35 @@ class PlanningSceneManager(Node):
         ('Link_6', 'Gripper_link1'),
         ('Link_6', 'Gripper_link2'),
         ('Gripper_link1', 'Gripper_link2'),
+        # Skip-1 non-adjacent
         ('base_link', 'Link_2'),
         ('Link_1', 'Link_3'),
-        ('Link_1', 'Gripper_link1'),
-        ('Link_1', 'Gripper_link2'),
         ('Link_2', 'Link_4'),
-        ('Link_2', 'Gripper_link1'),
-        ('Link_2', 'Gripper_link2'),
         ('Link_3', 'Link_5'),
         ('Link_4', 'Link_6'),
+        # Forearm/wrist with gripper (down-reach configurations)
+        ('Link_3', 'Gripper_link1'),
+        ('Link_3', 'Gripper_link2'),
+        ('Link_4', 'Gripper_link1'),
+        ('Link_4', 'Gripper_link2'),
         ('Link_5', 'Gripper_link1'),
         ('Link_5', 'Gripper_link2'),
+        # Base/Link_1 vs gripper: deep-reach and ground-level pick
         ('base_link', 'Gripper_link1'),
         ('base_link', 'Gripper_link2'),
-        ('Link_1', 'Link_4'),
-        ('Link_1', 'Link_5'),
+        ('Link_1', 'Gripper_link1'),
+        ('Link_1', 'Gripper_link2'),
+        # Link_1/Link_2 vs Link_6: folded arm configurations
         ('Link_1', 'Link_6'),
         ('Link_2', 'Link_6'),
+        ('Link_2', 'Gripper_link1'),
+        ('Link_2', 'Gripper_link2'),
+        # base_link vs Link_3: fully folded arm
+        ('base_link', 'Link_3'),
+        # tcp ↔ komşu linkler (SRDF disable_collisions, my_robot.srdf:39-41)
+        ('Link_6', 'tcp'),
+        ('tcp', 'Gripper_link1'),
+        ('tcp', 'Gripper_link2'),
     }
 
     def __init__(self):
@@ -80,14 +98,43 @@ class PlanningSceneManager(Node):
         self.get_logger().info('Planning Scene Manager baslatildi!')
 
     def _build_allowed_collision_matrix(self):
-        """Allow ground contact without wiping SRDF self-collision exemptions."""
-        all_names = self.ROBOT_LINKS + ['ground_plane']
+        """Allow ground contact and attached-object contact without wiping
+        SRDF self-collision exemptions.
+
+        When a box is grasped (AttachedCollisionObject), it must be added to
+        the ACM so MoveIt treats it as part of the robot kinematic chain.
+        Without this, MoveIt considers the grasped box to be in collision
+        with robot links and refuses to plan motions.
+        """
+        # Start with robot links + ground
+        all_names = list(self.ROBOT_LINKS) + ['ground_plane']
+
+        # Add any attached objects (e.g. 'grasped_box') to the ACM
+        attached_touch_map: dict[str, list[str]] = {}
+        for obj_id, aco in self._attached_objects.items():
+            if obj_id not in all_names:
+                all_names.append(obj_id)
+            attached_touch_map[obj_id] = list(aco.touch_links) if aco.touch_links else []
+
         allowed_pairs = {
             frozenset(pair) for pair in self.ALLOWED_SELF_COLLISION_PAIRS
         }
+        # Ground plane: allow contact with everything
         allowed_pairs.update(
             frozenset((link, 'ground_plane')) for link in all_names
         )
+        # Attached objects: allow contact with ALL robot links
+        # (the object is part of the robot kinematic chain now)
+        for obj_id, touch_links in attached_touch_map.items():
+            # Allow collision between object and all robot links
+            for link in self.ROBOT_LINKS:
+                allowed_pairs.add(frozenset((obj_id, link)))
+            # Also allow collision with ground (object may be near ground during drop)
+            allowed_pairs.add(frozenset((obj_id, 'ground_plane')))
+            # Allow collision between attached objects themselves
+            for other_id in attached_touch_map:
+                if other_id != obj_id:
+                    allowed_pairs.add(frozenset((obj_id, other_id)))
 
         acm = AllowedCollisionMatrix()
         acm.entry_names = all_names
@@ -127,9 +174,10 @@ class PlanningSceneManager(Node):
 
         scene.world.collision_objects.append(co)
 
-        scene.robot_state.is_diff = True
-        for aco in self._attached_objects.values():
-            scene.robot_state.attached_collision_objects.append(aco)
+        if self._attached_objects:
+            scene.robot_state.is_diff = True
+            for aco in self._attached_objects.values():
+                scene.robot_state.attached_collision_objects.append(aco)
 
         scene.allowed_collision_matrix = self._build_allowed_collision_matrix()
 

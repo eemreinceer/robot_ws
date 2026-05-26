@@ -1,208 +1,191 @@
 """
 Gripper Forward Kinematics
-=========================
-Parallel gripper için ileri kinematik hesaplama.
+==========================
+Computes finger tip poses using URDF joint transforms and a constant finger
+length.  No mesh data is required.
 
-Gripper geometrisi (URDF analizinden):
-- Link_6 base'inde iki bağımsız parmak
-- Her parmak bir pivot etrafında döner
-- Açı [-0.6981, 0.0873] rad aralığında
+Gripper geometry extracted from my_robot.urdf:
 
-Kullanım:
-    gfk = GripperFK()
-    pose = gfk.compute_finger_pose(arm_joints, gripper_joints, finger_id=0)
-    tip_pose = gfk.compute_gripper_tip_pose(arm_joints, gripper_joints)
+  Gripper_joint1 — Link_6 → Gripper_link1 (finger 1)
+    pivot xyz =  [ 0.016384,   0.038223,  0.022892]
+    pivot rpy =  [-1.5708,     1.0809,    1.3594  ]
+    axis      =  [0, 0, -1]
+    limits    =  lower=-0.6981, upper=0.0873  rad
+
+  Gripper_joint2 — Link_6 → Gripper_link2 (finger 2, mirrored)
+    pivot xyz =  [-0.00074056, -0.04158,  0.022892]
+    pivot rpy =  [-1.5708,     1.0809,    1.3594  ]
+    axis      =  [0, 0,  1]
+    limits    =  lower=-0.6981, upper=0.0873  rad
+
+Fingertip chain (in Link_6 frame):
+    T_pivot (fixed URDF origin) → R_joint(theta, axis) → [0, 0, L_FINGER]
+
+where L_FINGER ≈ 0.065 m is the distance from the pivot to the fingertip.
 """
 
-import math
 import numpy as np
 from geometry_msgs.msg import Pose
 
+from ai_arm_control.kinematics_utils import (
+    rpy_to_matrix,
+    rotation_about_axis,
+    rotation_to_quaternion,
+    quaternion_to_matrix,
+)
+from ai_arm_control.gripper_calculator import (
+    _THETA_CLOSED,
+    joint_angle_to_span,
+    span_to_joint_angle,
+)
+
+# Pivot-to-tip along local -X (URDF chain); closed-gripper midpoint z ≈ 0.12 m.
+_FINGER_LENGTH = 0.110
+# Mesh-validated Link_6 → inner contact slice z (coordinator grasp_z uses this).
+DEFAULT_LINK6_TIP_OFFSET_Z = 0.132
+
 
 class GripperFK:
+    # Gripper joint data extracted verbatim from my_robot.urdf.
     GRIPPER_DATA = {
-        0: {
-            'pivot_xyz': [0.016384, 0.038223, 0.022892],
-            'pivot_rpy': [-1.5708, 1.0809, 1.3594],
-            'axis': [0, 0, -1],
-            'L': 0.065,
-            'base_offset': 0.025,
+        0: {  # Gripper_joint1
+            'pivot_xyz': [ 0.016384,    0.038223,  0.022892],
+            'pivot_rpy': [-1.5708,      1.0809,    1.3594  ],
+            'axis':      [0, 0, -1],
         },
-        1: {
-            'pivot_xyz': [-0.00074056, -0.04158, 0.022892],
-            'pivot_rpy': [-1.5708, 1.0809, 1.3594],
-            'axis': [0, 0, -1],
-            'L': 0.065,
-            'base_offset': 0.025,
+        1: {  # Gripper_joint2
+            'pivot_xyz': [-0.00074056, -0.04158,   0.022892],
+            'pivot_rpy': [-1.5708,      1.0809,    1.3594  ],
+            'axis':      [0, 0,  1],
         },
     }
 
     def __init__(self, arm_fk=None):
-        self._arm_fk = arm_fk
-        self._link6_pose = None
-
-    def _rpy_to_matrix(self, rpy):
-        r, p, y = rpy
-        cr, sr = math.cos(r), math.sin(r)
-        cp, sp = math.cos(p), math.sin(p)
-        cy, sy = math.cos(y), math.sin(y)
-        return np.array([
-            [cp*cy, sr*sp*cy - cr*sy, cr*sp*cy + sr*sy, 0],
-            [cp*sy, sr*sp*sy + cr*cy, cr*sp*sy - sr*cy, 0],
-            [-sp, sr*cp, cr*cp, 0],
-            [0, 0, 0, 1]
-        ])
-
-    def _quaternion_to_matrix(self, q):
-        x, y, z, w = q
-        x2, y2, z2 = x*x, y*y, z*z
-        xy, xz, xw = x*y, x*z, x*w
-        yz, yw = y*z, y*w
-        zw = z*w
-        return np.array([
-            [1-2*(y2+z2), 2*(xy-zw), 2*(xz+yw), 0],
-            [2*(xy+zw), 1-2*(x2+z2), 2*(yz-xw), 0],
-            [2*(xz-yw), 2*(yz+xw), 1-2*(x2+y2), 0],
-            [0, 0, 0, 1]
-        ])
-
-    def _update_link6_pose(self, arm_joints):
-        if self._arm_fk is not None:
-            self._link6_pose = self._arm_fk.compute_pose(arm_joints)
+        if arm_fk is not None:
+            self._arm_fk = arm_fk
         else:
             from ai_arm_control.forward_kinematics import ForwardKinematics
-            if not hasattr(self, '_arm_fk_obj'):
-                self._arm_fk_obj = ForwardKinematics()
-            self._link6_pose = self._arm_fk_obj.compute_pose(arm_joints)
+            self._arm_fk = ForwardKinematics()
 
-    def compute_link6_pose(self, arm_joints):
-        self._update_link6_pose(arm_joints)
-        return self._link6_pose
+    # ------------------------------------------------------------------ #
+    # Link_6 helpers                                                       #
+    # ------------------------------------------------------------------ #
 
-    def compute_finger_pose(self, arm_joints, gripper_joints, finger_id=0):
-        self._update_link6_pose(arm_joints)
-        l6 = self._link6_pose
+    def compute_link6_pose(self, arm_joints) -> Pose:
+        """Return the Link_6 (end-effector) pose in the world frame."""
+        return self._arm_fk.compute_pose(arm_joints)
 
-        data = self.GRIPPER_DATA[finger_id]
-        pivot_xyz = np.array(data['pivot_xyz'])
-        pivot_rpy = data['pivot_rpy']
-        axis = np.array(data['axis'])
-        theta = gripper_joints[finger_id]
-        actual_theta = theta * axis[2]
-        L = data['L']
-
-        R_fixed = self._rpy_to_matrix(pivot_rpy)[:3, :3]
-        base_pos = np.array([l6.position.x, l6.position.y, l6.position.z])
-
-        # Link_6'nın world frame rotasyonu
-        R_l6 = self._quaternion_to_matrix([
-            l6.orientation.x, l6.orientation.y,
-            l6.orientation.z, l6.orientation.w
-        ])[:3, :3]
-
-        # pivot pozisyonunu Link_6 lokal frame'den world frame'e dönüştür
-        local_pivot = R_l6 @ pivot_xyz
-        pivot_global = base_pos + local_pivot
-
-        c = math.cos(actual_theta)
-        s = math.sin(actual_theta)
-        R_rot_local = np.array([
-            [c, -s, 0],
-            [s, c, 0],
-            [0, 0, 1]
+    def _link6_world_transform(self, arm_joints):
+        """Return (p_3, R_3x3) for Link_6 in the world frame."""
+        pose = self._arm_fk.compute_pose(arm_joints)
+        p = np.array([pose.position.x, pose.position.y, pose.position.z])
+        R = quaternion_to_matrix([
+            pose.orientation.x, pose.orientation.y,
+            pose.orientation.z, pose.orientation.w,
         ])
+        return p, R
 
-        # joint açı rotasyonunu da dahil et
-        R_final = R_l6 @ R_fixed @ R_rot_local
+    # ------------------------------------------------------------------ #
+    # Finger kinematics                                                    #
+    # ------------------------------------------------------------------ #
 
-        tip_local = np.array([0, L, 0])
-        tip_global = pivot_global + R_final @ tip_local
+    def _finger_tip_in_link6(self, finger_id: int, theta: float) -> np.ndarray:
+        """Compute fingertip position in the Link_6 frame.
+
+        Chain: T_pivot_fixed → R_joint(theta) → [0, 0, L_FINGER]
+        """
+        d       = self.GRIPPER_DATA[finger_id]
+        R_fixed = rpy_to_matrix(d['pivot_rpy'])
+        t_fixed = np.array(d['pivot_xyz'])
+        R_joint = rotation_about_axis(d['axis'], theta)
+
+        # Fingertip extends _FINGER_LENGTH along local -X of the pivot frame.
+        # (URDF inertial data shows finger COM at -54.6mm in local X; tip ≈ -110mm)
+        tip_local  = np.array([-_FINGER_LENGTH, 0.0, 0.0])
+        return t_fixed + R_fixed @ (R_joint @ tip_local)
+
+    def compute_finger_pose(self, arm_joints, gripper_joints,
+                            finger_id: int = 0,
+                            target_span=None) -> Pose:
+        """Return fingertip pose in the world frame.
+
+        *target_span* is accepted for API compatibility but ignored; the pose
+        is derived from gripper_joints[finger_id] directly.
+        """
+        theta      = gripper_joints[finger_id]
+        p_l6, R_l6 = self._link6_world_transform(arm_joints)
+
+        tip_l6    = self._finger_tip_in_link6(finger_id, theta)
+        tip_world = p_l6 + R_l6 @ tip_l6
 
         pose = Pose()
-        pose.position.x = float(tip_global[0])
-        pose.position.y = float(tip_global[1])
-        pose.position.z = float(tip_global[2])
-
-        q = self._rotation_to_quaternion(R_final)
+        pose.position.x = float(tip_world[0])
+        pose.position.y = float(tip_world[1])
+        pose.position.z = float(tip_world[2])
+        q = rotation_to_quaternion(R_l6)
         pose.orientation.x = q[0]
         pose.orientation.y = q[1]
         pose.orientation.z = q[2]
         pose.orientation.w = q[3]
-
         return pose
 
-    def compute_gripper_tip_pose(self, arm_joints, gripper_joints):
-        pose1 = self.compute_finger_pose(arm_joints, gripper_joints, finger_id=0)
-        pose2 = self.compute_finger_pose(arm_joints, gripper_joints, finger_id=1)
+    def compute_gripper_tip_pose(self, arm_joints, gripper_joints) -> Pose:
+        """Return the midpoint between the two fingertips (grasp centre)."""
+        p1 = self.compute_finger_pose(arm_joints, gripper_joints, finger_id=0)
+        p2 = self.compute_finger_pose(arm_joints, gripper_joints, finger_id=1)
 
         center = Pose()
-        center.position.x = (pose1.position.x + pose2.position.x) / 2.0
-        center.position.y = (pose1.position.y + pose2.position.y) / 2.0
-        center.position.z = (pose1.position.z + pose2.position.z) / 2.0
-        center.orientation = pose1.orientation
-
+        center.position.x = (p1.position.x + p2.position.x) / 2.0
+        center.position.y = (p1.position.y + p2.position.y) / 2.0
+        center.position.z = (p1.position.z + p2.position.z) / 2.0
+        center.orientation = p1.orientation
         return center
 
-    def compute_gripper_span(self, gripper_joints):
-        theta1, theta2 = gripper_joints[0], gripper_joints[1]
-        theta_avg = (theta1 + theta2) / 2.0
-        span_closed = 0.038
-        span_open = 0.095
-        theta_closed = 0.0873
-        theta_open = -0.6981
-        slope = (theta_closed - theta_open) / (span_open - span_closed)
-        span = span_closed + (theta_closed - theta_avg) / slope
-        return max(0.0, min(span_open, span))
+    def compute_gripper_span(self, gripper_joints) -> float:
+        """Return the gripper opening in metres using the linear model."""
+        theta_avg = (gripper_joints[0] + gripper_joints[1]) / 2.0
+        return joint_angle_to_span(theta_avg)
 
-    def _rotation_to_quaternion(self, R):
-        trace = R[0,0] + R[1,1] + R[2,2]
-        if trace > 0:
-            s = 0.5 / math.sqrt(trace + 1.0)
-            qw = 0.25 / s
-            qx = (R[2,1] - R[1,2]) * s
-            qy = (R[0,2] - R[2,0]) * s
-            qz = (R[1,0] - R[0,1]) * s
-        elif R[0,0] > R[1,1] and R[0,0] > R[2,2]:
-            s = 2.0 * math.sqrt(1.0 + R[0,0] - R[1,1] - R[2,2])
-            qw = (R[2,1] - R[1,2]) / s
-            qx = 0.25 * s
-            qy = (R[0,1] + R[1,0]) / s
-            qz = (R[0,2] + R[2,0]) / s
-        elif R[1,1] > R[2,2]:
-            s = 2.0 * math.sqrt(1.0 + R[1,1] - R[0,0] - R[2,2])
-            qw = (R[0,2] - R[2,0]) / s
-            qx = (R[0,1] + R[1,0]) / s
-            qy = 0.25 * s
-            qz = (R[1,2] + R[2,1]) / s
+    def compute_link6_tip_offset_z(
+        self,
+        gripper_joints=None,
+        target_span: float | None = None,
+    ) -> float:
+        """Positive Link_6-local z from origin to fingertip midpoint (grasp-down)."""
+        if gripper_joints is None:
+            theta = (
+                span_to_joint_angle(target_span)
+                if target_span is not None
+                else _THETA_CLOSED
+            )
+            gripper_joints = [theta, theta]
+        tip0 = self._finger_tip_in_link6(0, gripper_joints[0])
+        tip1 = self._finger_tip_in_link6(1, gripper_joints[1])
+        return float((tip0[2] + tip1[2]) / 2.0)
+
+    def compute_contact_points_link6(
+        self,
+        gripper_joints,
+        target_span: float | None = None,
+    ) -> tuple:
+        """Inner contact points in Link_6: y-gap = span, z from mesh-calibrated offset."""
+        grasp_span = joint_angle_to_span(
+            (gripper_joints[0] + gripper_joints[1]) / 2.0
+        )
+        if target_span is not None:
+            object_width = float(target_span)
         else:
-            s = 2.0 * math.sqrt(1.0 + R[2,2] - R[0,0] - R[1,1])
-            qw = (R[1,0] - R[0,1]) / s
-            qx = (R[0,2] + R[2,0]) / s
-            qy = (R[1,2] + R[2,1]) / s
-            qz = 0.25 * s
-        return [float(qx), float(qy), float(qz), float(qw)]
-
-
-if __name__ == '__main__':
-    gfk = GripperFK()
-
-    arm_joints = [0.0, -0.5, 0.5, 0.0, 0.5, 0.0]
-    gripper_joints = [-0.6981, -0.6981]
-
-    l6 = gfk.compute_link6_pose(arm_joints)
-    print(f"Link_6: x={l6.position.x:.3f} y={l6.position.y:.3f} z={l6.position.z:.3f}")
-
-    f1 = gfk.compute_finger_pose(arm_joints, gripper_joints, finger_id=0)
-    f2 = gfk.compute_finger_pose(arm_joints, gripper_joints, finger_id=1)
-    print(f"Finger1: x={f1.position.x:.3f} y={f1.position.y:.3f} z={f1.position.z:.3f}")
-    print(f"Finger2: x={f2.position.x:.3f} y={f2.position.y:.3f} z={f2.position.z:.3f}")
-
-    center = gfk.compute_gripper_tip_pose(arm_joints, gripper_joints)
-    print(f"Center: x={center.position.x:.3f} y={center.position.y:.3f} z={center.position.z:.3f}")
-
-    span = gfk.compute_gripper_span(gripper_joints)
-    print(f"Span (open): {span:.3f}m")
-
-    gripper_joints_closed = [0.0873, 0.0873]
-    span_closed = gfk.compute_gripper_span(gripper_joints_closed)
-    print(f"Span (closed): {span_closed:.3f}m")
+            object_width = grasp_span
+        try:
+            from ai_arm_control.grasp_validation import compute_contact_z_offset
+            contact_z = compute_contact_z_offset(object_width, grasp_span)
+        except (ImportError, ValueError, OSError):
+            contact_z = self.compute_link6_tip_offset_z(gripper_joints)
+        tip0 = self._finger_tip_in_link6(0, gripper_joints[0])
+        tip1 = self._finger_tip_in_link6(1, gripper_joints[1])
+        center_x = float((tip0[0] + tip1[0]) / 2.0)
+        half_gap = object_width / 2.0
+        return (
+            np.array([center_x, half_gap, contact_z]),
+            np.array([center_x, -half_gap, contact_z]),
+        )

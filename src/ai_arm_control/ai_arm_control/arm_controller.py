@@ -18,14 +18,14 @@ from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
-from moveit_msgs.action import MoveGroup
+from moveit_msgs.action import MoveGroup, ExecuteTrajectory
 from moveit_msgs.msg import (
     Constraints, JointConstraint,
     PositionConstraint, OrientationConstraint, BoundingVolume,
 )
-from moveit_msgs.srv import GetPositionIK
+from moveit_msgs.srv import GetPositionIK, GetCartesianPath
 from shape_msgs.msg import SolidPrimitive
-from geometry_msgs.msg import Pose as GeoPose, PoseStamped
+from geometry_msgs.msg import Pose as GeoPose, PoseStamped, Quaternion
 from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from std_msgs.msg import String, Float64
@@ -70,6 +70,9 @@ class ArmController(Node):
     ]
     _IK_BRANCH_WEIGHTS = [1.0, 3.0, 3.0, 1.5, 1.0, 1.0]
     _IK_BRANCH_COST_THRESHOLD = 1.5
+    # Joint_2 URDF origin'inde rpy Z-yaw = 1.2093 rad offset var.
+    # J1, hedefe dönük olmak için bu offset'i kompanse etmelidir.
+    _J2_YAW_OFFSET = 1.2093
 
     def __init__(self):
         super().__init__('arm_controller_node')
@@ -123,14 +126,21 @@ class ArmController(Node):
         self._target_span = None    # adaptif gripper hedefi
         self._last_gripper_angle = -0.6981
         self._ik_retry_count = 0
-        self._ik_max_retries = 12
+        self._ik_max_retries = 4
         self._ik_target_pose = None
         self._ik_best_positions = None
         self._ik_best_cost = float('inf')
+        self._current_goal_handle = None     # aktif MoveGroup hedefi (cancel için)
+        self._exec_cancel_timer = None       # MoveGroup takılı kalırsa otomatik iptal
+        self._path_oc_for_execution = None   # OMPL path orientation constraint (gripper_down)
 
         # --- Clients ---
         self._action_client = ActionClient(self, MoveGroup, 'move_action', callback_group=self._ik_cb)
         self._ik_client = self.create_client(GetPositionIK, 'compute_ik', callback_group=self._ik_cb)
+        self._cartesian_path_client = self.create_client(
+            GetCartesianPath, 'compute_cartesian_path', callback_group=self._ik_cb)
+        self._execute_traj_client = ActionClient(
+            self, ExecuteTrajectory, 'execute_trajectory', callback_group=self._ik_cb)
 
         # --- Subscribers ---
         self._js_sub = self.create_subscription(
@@ -148,9 +158,16 @@ class ArmController(Node):
         self._planner_sub = self.create_subscription(
             String, '/planner_type', self._planner_type_callback, 10,
             callback_group=self._planner_cb)
+        self._path_constraint_sub = self.create_subscription(
+            String, '/path_constraint_mode', self._path_constraint_mode_callback, 10,
+            callback_group=self._planner_cb)
+        self._path_constraint_mode = 'none'  # 'none' or 'gripper_down'
         self._named_target_sub = self.create_subscription(
             String, '/named_target', self._named_target_callback, 10,
             callback_group=self._planner_cb)
+        self._joint_target_sub = self.create_subscription(
+            JointState, '/joint_target', self._on_joint_target_callback, 10,
+            callback_group=self._target_cb)
         self._status_pub = self.create_publisher(String, '/arm_status', _STATUS_QOS)
 
         # --- Gripper Controller Publisher ---
@@ -243,15 +260,23 @@ class ArmController(Node):
             f'Planner set: pipeline={self._planning_pipeline}, planner={self._planner_type}'
         )
 
+    def _path_constraint_mode_callback(self, msg: String):
+        mode = msg.data.strip().lower()
+        if mode in ('none', 'gripper_down'):
+            self._path_constraint_mode = mode
+            self.get_logger().debug(f'Path constraint mode: {mode}')
+        else:
+            self.get_logger().warning(f'Unknown path constraint mode: {mode}, ignoring.')
+
     def _named_target_callback(self, msg: String):
         target_name = msg.data.strip()
         if not target_name:
             return
-        # Cancel any ongoing IK retries and force-override state for home
+        # Only one motion at a time — prevent concurrent goals to move_group
         if self._state in [ArmState.PLANNING, ArmState.EXECUTING]:
-            self.get_logger().warning(
-                f'Named target "{target_name}" overriding active state {self._state}'
-            )
+            self.get_logger().debug(
+                f'Named target "{target_name}" ignored: busy ({self._state})')
+            return
         self.get_logger().info(f'Named target received: {target_name}')
         self._execute_named_target_by_name(target_name)
 
@@ -400,14 +425,30 @@ class ArmController(Node):
         )
         # endregion
 
-        if self._planner_type == 'LIN':
+        if self._planner_type == 'CARTESIAN':
+            self.get_logger().info('CARTESIAN path: compute_cartesian_path ile düz-çizgi yörünge...')
+            self._state = ArmState.EXECUTING
+            self._publish_status(ArmState.EXECUTING)
+            self._compute_and_execute_cartesian_path(
+                target_in_base,
+                velocity_scaling=self.get_parameter('velocity_scaling').value,
+            )
+        elif self._planner_type == 'LIN':
             self.get_logger().info('LIN Cartesian hareket: pose goal dogrudan gonderiliyor...')
             self._send_cartesian_goal(target_in_base, include_orientation=target_has_orientation)
         else:
-            # PTP veya diger joint-space planner
-            self.get_logger().info(
-                f'IK araniyor (base_link frame), planner={self._planner_type}...'
-            )
+            # PTP veya diger joint-space planner — apply path constraint if mode set
+            path_oc = None
+            if self._path_constraint_mode == 'gripper_down' and self._planning_pipeline == 'ompl':
+                path_oc = self._gripper_down_path_constraint(tolerance_rad=0.4)
+                self.get_logger().info(
+                    f'IK araniyor + gripper-down path constraint, planner={self._planner_type}...'
+                )
+            else:
+                self.get_logger().info(
+                    f'IK araniyor (base_link frame), planner={self._planner_type}...'
+                )
+            self._path_oc_for_execution = path_oc
             self._reset_ik_search()
             self._try_ik(target_in_base, seed_state=None)
 
@@ -530,7 +571,15 @@ class ArmController(Node):
         future.add_done_callback(_log_diagnostic_result)
 
     def _try_ik(self, pose: PoseStamped, seed_state=None):
-        """IK'yi verilen seed ile dene."""
+        """IK'yi verilen seed ile dene.
+
+        Kompakt 5-seed stratejisi:
+          Seed 0: mevcut joint state (en hızlı yakınsama)
+          Seed 1: j1_target doğrudan, orta J2 (doğal uzanış)
+          Seed 2: j1_target + π, orta J2 (ters sarım dalı)
+          Seed 3: j1_target, büyük J2 (uzak mesafe)
+          Seed 4: j1_target + π, büyük J2 (uzak mesafe ters)
+        """
         from sensor_msgs.msg import JointState as JS
         joint_names = self.get_parameter('arm_joints').value
 
@@ -542,28 +591,24 @@ class ArmController(Node):
         with self._js_lock:
             cur_js = self._current_joint_state
 
-        def _cur_pos():
-            if cur_js is not None:
-                by_name = dict(zip(cur_js.name, cur_js.position))
-                if all(name in by_name for name in joint_names):
-                    return [by_name[name] for name in joint_names]
-            return [1.5708, 0.0, 0.0, 0.0, 0.0, 0.0]
-
         def _clamp_joint(joint_index, position):
             lower, upper = self._ARM_JOINT_LIMITS[joint_index]
             return max(lower, min(upper, position))
 
-        # Hedef yönünden J1 hesapla — doğal ileri-uzanış için temel
+        # Hedef yönünden J1 hesapla.
+        # NOT: Joint_2 orijininde _J2_YAW_OFFSET rad Yaw Z-offset var.
+        # Robotun hedefe "düz" bakması için J1'in bu offseti kompanse etmesi gerekir.
         if self._ik_target_pose is not None:
             tx = self._ik_target_pose.pose.position.x
             ty = self._ik_target_pose.pose.position.y
-            j1_from_target = _clamp_joint(0, math.atan2(ty, tx))
+            j1_from_target = _clamp_joint(0, math.atan2(ty, tx) - self._J2_YAW_OFFSET)
         else:
             j1_from_target = 1.5708
 
+        j1_flipped = _clamp_joint(0, j1_from_target + math.pi)
+
         if seed_index == 0:
-            # Deneme 0: mevcut arm joint state — gripper jointlerini filtrele,
-            # pick_ik yalnızca arm grubunu bekler.
+            # Mevcut arm joint state (gripper jointleri filtrelendi)
             if cur_js is not None:
                 seed = JS()
                 seed.name = []
@@ -575,64 +620,27 @@ class ArmController(Node):
             else:
                 seed = JS()
                 seed.name = joint_names
-                seed.position = [j1_from_target, 0.5, -0.5, 0.0, 1.0, 0.0]
+                seed.position = [j1_from_target, 0.6, -0.5, 0.0, 1.5, 0.0]
         elif seed_index == 1:
-            # Deneme 1: Hedef yönüne göre J1, doğal ileri-uzanış.
-            # J2>0 = ileri omuz, J3 moderate = dirsek flip yok.
+            # H2: Omuz 90 derece ileri (negatif J2), dirsek düz/hafif bükük
             seed = JS()
             seed.name = joint_names
-            seed.position = [j1_from_target, 0.5, -0.5, 0.0, 1.0, 0.0]
+            seed.position = [j1_from_target, -1.57, -0.5, -0.37, -1.57, 1.79]
         elif seed_index == 2:
-            # Deneme 2: Daha fazla öne eğim
+            # H3: Omuz daha az eğik, ileri
             seed = JS()
             seed.name = joint_names
-            seed.position = [j1_from_target, 0.8, -0.8, 0.0, 1.2, 0.0]
+            seed.position = [j1_from_target, -1.0, -0.2, -0.37, -1.57, 1.79]
         elif seed_index == 3:
-            # Deneme 3: Agresif öne eğim
+            # H4: Omuz daha çok eğik, ileri
             seed = JS()
             seed.name = joint_names
-            seed.position = [j1_from_target, 1.0, -1.0, 0.0, 1.5, 0.0]
-        elif seed_index == 4:
-            # Deneme 4: Hafif öne eğim, farklı J4/J6
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [j1_from_target, 0.6, -0.6, 0.5, 1.0, 0.3]
-        elif seed_index == 5:
-            # Deneme 5: Daha az J1 bağımlı, j2 pozitif büyük
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [j1_from_target, 1.2, -0.5, 0.0, 1.2, 0.0]
-        elif seed_index == 6:
-            # Deneme 6: j2 çok hafif, j5 pozitif
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [j1_from_target, 0.3, -0.3, 0.0, 0.8, 0.0]
-        elif seed_index == 7:
-            # Deneme 7: hafif öne eğim (eski agresif dal kaldırıldı — PTP detour)
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [j1_from_target, 0.45, -0.45, 0.0, 0.9, 0.0]
-        elif seed_index == 8:
-            # Deneme 8: J1 +2.0 offset — geriye sarım konfigürasyonu
-            # (bu arm geometrisi için tek geçerli gripper-down IK dalı)
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [_clamp_joint(0, j1_from_target + 2.0), 0.6, -0.5, 0.0, 1.5, 0.0]
-        elif seed_index == 9:
-            # Deneme 9: J1 +1.5 offset — alternatif sarım
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [_clamp_joint(0, j1_from_target + 1.5), 0.7, -0.6, 0.0, 1.2, 0.0]
-        elif seed_index == 10:
-            # Deneme 10: J1 +2.0 + farklı J5/J6
-            seed = JS()
-            seed.name = joint_names
-            seed.position = [_clamp_joint(0, j1_from_target + 2.0), 0.5, -0.4, -0.4, 1.5, -1.9]
+            seed.position = [j1_from_target, -2.0, -0.8, -0.37, -2.4, 1.79]
         else:
-            # Son deneme: J1 +1.8 orta offset
+            # H5: Ters sarım (j1_flipped) zorunlu kalındığında
             seed = JS()
             seed.name = joint_names
-            seed.position = [_clamp_joint(0, j1_from_target + 1.8), 0.6, -0.5, 0.0, 1.4, 0.0]
+            seed.position = [j1_flipped, 1.57, -1.0, 0.0, 1.57, 0.0]
 
         req = self._make_ik_request(pose, seed_js=seed)
         # region agent log
@@ -724,6 +732,32 @@ class ArmController(Node):
                     self._state = ArmState.ABORTED
                     self._publish_status(ArmState.ABORTED)
                 return
+
+            # J1 yön doğrulaması: J1 hedef yönüne veya ters yönüne yakın olmalı
+            # Yön hesabında Joint_2 yaw offset (1.2093 rad) hesaba katılmalıdır!
+            if self._ik_target_pose is not None:
+                tx = self._ik_target_pose.pose.position.x
+                ty = self._ik_target_pose.pose.position.y
+                j1_target = math.atan2(ty, tx) - self._J2_YAW_OFFSET
+                j1 = positions[0]
+                delta_direct = abs(self._wrapped_joint_delta(j1, j1_target))
+                
+                # Takla atmayı (Kobra/Flip) kesin olarak engelle:
+                # SADECE J1 hedefe direkt bakmalı (ters yöne bakmasına izin verme)
+                j1_ok = delta_direct < (math.pi / 2.0)
+                
+                if not j1_ok:
+                    self.get_logger().warning(
+                        f'J1 ters -> Reddedildi: J1={j1:.3f} (hedef={j1_target:.3f})'
+                    )
+                    self._ik_retry_count += 1
+                    if self._ik_retry_count <= self._ik_max_retries:
+                        self._try_ik(self._ik_target_pose, seed_state=self._ik_retry_count)
+                    else:
+                        self.get_logger().error('J1 yon: max retries exceeded.')
+                        self._state = ArmState.ABORTED
+                        self._publish_status(ArmState.ABORTED)
+                    return
 
             branch_cost = self._ik_branch_cost(positions)
             if branch_cost < self._ik_best_cost:
@@ -883,6 +917,43 @@ class ArmController(Node):
                 self._publish_status(ArmState.ABORTED)
                 return
 
+        # Pass orientation path constraint if set (gripper-down during OMPL transit)
+        path_oc = getattr(self, '_path_oc_for_execution', None)
+        self._path_oc_for_execution = None
+        self._send_joint_goal(positions, path_orientation_constraint=path_oc)
+
+    def _on_joint_target_callback(self, msg: JointState):
+        """Direkt joint-space PTP hedefi — IK olmadan verilen eklem acilarına git.
+
+        Coordinator'dan gelen sweep pozu gibi durumlarda kullanilir:
+        J1 zaten dogrultu yonune donuk, J2-J6 sabit geçis konfigurasyonunda.
+        """
+        if self._state in (ArmState.PLANNING, ArmState.EXECUTING):
+            return
+
+        joint_names = self.get_parameter('arm_joints').value
+        by_name = dict(zip(msg.name, msg.position))
+        positions = []
+        for name in joint_names:
+            if name not in by_name:
+                self.get_logger().error(f'[joint_target] {name} mesajda yok, iptal.')
+                return
+            positions.append(float(by_name[name]))
+
+        for i, (pos, (lo, hi)) in enumerate(zip(positions, self._ARM_JOINT_LIMITS)):
+            if pos < lo - 0.01 or pos > hi + 0.01:
+                self.get_logger().error(
+                    f'[joint_target] Joint_{i+1}={pos:.3f} limit disi [{lo:.2f},{hi:.2f}]')
+                return
+
+        self._ik_target_pose = None
+        self._reset_ik_search()
+        self._planning_pipeline = 'pilz_industrial_motion_planner'
+        self._planner_type = 'PTP'
+        self._state = ArmState.PLANNING
+        self._publish_status(ArmState.PLANNING)
+        self.get_logger().info(
+            f'[joint_target] Direkt PTP: {[round(p, 3) for p in positions]}')
         self._send_joint_goal(positions)
 
     def _execute_named_target_by_name(self, name):
@@ -911,6 +982,187 @@ class ArmController(Node):
                 self._send_joint_goal(positions)
         else:
             self.get_logger().error(f'Unknown named target: {name}')
+
+    # ------------------------------------------------------------------
+    # Orientation Path Constraint & Cartesian Path
+    # ------------------------------------------------------------------
+
+    def _gripper_down_path_constraint(self, tolerance_rad=0.4):
+        """OMPL/Cartesian path boyunca gripper-down zorlayan OrientationConstraint.
+
+        X/Y toleransı pitch/roll'u kısıtlar (gripper dik kalır).
+        Z toleransı π'ye yakın: yaw serbest (nesneye yaklaşma açısı).
+        """
+        oc = OrientationConstraint()
+        oc.header.frame_id = 'base_link'
+        oc.link_name = 'tcp'
+        oc.orientation = Quaternion(x=0.0, y=1.0, z=0.0, w=0.0)  # gripper-down
+        oc.absolute_x_axis_tolerance = tolerance_rad   # pitch
+        oc.absolute_y_axis_tolerance = tolerance_rad   # roll
+        oc.absolute_z_axis_tolerance = 3.15            # yaw: serbest (~π)
+        oc.weight = 1.0
+        return oc
+
+    def _compute_and_execute_cartesian_path(self, target_pose: PoseStamped,
+                                             velocity_scaling: float = 0.1,
+                                             max_step: float = 0.005,
+                                             max_cartesian_speed: float = 0.05):
+        """GetCartesianPath service ile düz-çizgi yörünge hesapla ve çalıştır.
+
+        Approach/retreat hareketleri için Pilz LIN yerine kullanılır.
+        Avantaj: joint-jump tespiti, fraction kontrolü, guaranteed straight-line.
+        """
+        if not self._cartesian_path_client.wait_for_service(timeout_sec=5.0):
+            self.get_logger().error('compute_cartesian_path service not available!')
+            self._state = ArmState.ABORTED
+            self._publish_status(ArmState.ABORTED)
+            return
+
+        req = GetCartesianPath.Request()
+        req.header.frame_id = 'base_link'
+        req.group_name = self.get_parameter('planning_group').value
+        req.link_name = 'tcp'
+
+        # Start state
+        with self._js_lock:
+            if self._current_joint_state is not None:
+                req.start_state.joint_state = self._current_joint_state
+
+        # Single waypoint: the target pose
+        req.waypoints = [target_pose.pose]
+
+        # Interpolation parameters
+        req.max_step = max_step                    # 5mm Cartesian resolution
+        req.jump_threshold = 0.0                   # ratio-based disabled
+        req.revolute_jump_threshold = 0.5          # ~28° absolute per-joint threshold
+        req.prismatic_jump_threshold = 0.0
+        req.avoid_collisions = True
+
+        # Velocity scaling
+        req.max_velocity_scaling_factor = velocity_scaling
+        req.max_acceleration_scaling_factor = velocity_scaling
+
+        # Cartesian speed limit
+        req.cartesian_speed_limited_link = 'tcp'
+        req.max_cartesian_speed = max_cartesian_speed  # m/s
+
+        # Path constraints: keep gripper pointing down during the path
+        path_constraints = Constraints()
+        path_constraints.orientation_constraints.append(
+            self._gripper_down_path_constraint(tolerance_rad=0.15)
+        )
+        req.path_constraints = path_constraints
+
+        self.get_logger().info(
+            f'Computing Cartesian path to ({target_pose.pose.position.x:.3f}, '
+            f'{target_pose.pose.position.y:.3f}, {target_pose.pose.position.z:.3f}), '
+            f'max_step={max_step}, speed={max_cartesian_speed} m/s'
+        )
+
+        self._move_start_time = self.get_clock().now().nanoseconds / 1e9
+        future = self._cartesian_path_client.call_async(req)
+        future.add_done_callback(self._on_cartesian_path_result)
+
+    def _on_cartesian_path_result(self, future):
+        """GetCartesianPath response callback."""
+        try:
+            response = future.result()
+        except Exception as e:
+            self.get_logger().error(f'Cartesian path service exception: {e}')
+            self._fallback_to_lin_or_ompl()
+            return
+
+        fraction = response.fraction
+        self.get_logger().info(f'Cartesian path fraction: {fraction:.2f}')
+
+        if fraction >= 0.95:
+            # Sufficient coverage — execute the trajectory
+            self._execute_cartesian_trajectory(response.solution)
+        else:
+            self.get_logger().warning(
+                f'Cartesian path fraction too low ({fraction:.2f}), falling back to LIN...'
+            )
+            self._fallback_to_lin_or_ompl()
+
+    def _execute_cartesian_trajectory(self, robot_trajectory):
+        """ExecuteTrajectory action ile hesaplanan yörüngeyi çalıştır."""
+        if not self._execute_traj_client.wait_for_server(timeout_sec=5.0):
+            self.get_logger().error('execute_trajectory action server not available!')
+            self._fallback_to_lin_or_ompl()
+            return
+
+        goal = ExecuteTrajectory.Goal()
+        goal.trajectory = robot_trajectory
+        self.get_logger().info('Executing Cartesian trajectory...')
+        self._execute_traj_client.send_goal_async(goal).add_done_callback(
+            self._cartesian_exec_goal_response)
+
+    def _cartesian_exec_goal_response(self, future):
+        """ExecuteTrajectory goal acceptance callback."""
+        try:
+            handle = future.result()
+        except Exception as e:
+            self.get_logger().error(f'Cartesian exec goal response exception: {e}')
+            self._state = ArmState.ABORTED
+            self._publish_status(ArmState.ABORTED)
+            return
+
+        if not handle.accepted:
+            self.get_logger().error('Cartesian trajectory rejected!')
+            self._fallback_to_lin_or_ompl()
+            return
+
+        self.get_logger().info('Cartesian trajectory accepted, executing...')
+        self._state = ArmState.EXECUTING
+        self._publish_status(ArmState.EXECUTING)
+        self._current_goal_handle = handle
+
+        # Timeout timer (reuse same pattern as MoveGroup)
+        exec_timeout_sec = 30.0  # Cartesian paths are short, 30s is generous
+        if self._exec_cancel_timer is not None:
+            self._exec_cancel_timer.cancel()
+            self._exec_cancel_timer = None
+        self._exec_cancel_timer = self.create_timer(exec_timeout_sec, self._on_exec_timeout)
+        handle.get_result_async().add_done_callback(self._cartesian_exec_result_callback)
+
+    def _cartesian_exec_result_callback(self, future):
+        """ExecuteTrajectory result callback."""
+        if self._exec_cancel_timer is not None:
+            self._exec_cancel_timer.cancel()
+            self._exec_cancel_timer = None
+        self._current_goal_handle = None
+
+        try:
+            res = future.result()
+        except Exception as e:
+            self.get_logger().error(f'Cartesian exec result exception: {e}')
+            self._state = ArmState.ABORTED
+            self._publish_status(ArmState.ABORTED)
+            return
+
+        error_code_val = res.result.error_code.val
+        if res.status == 4 and error_code_val == 1:
+            self.get_logger().info('Cartesian trajectory TAMAMLANDI!')
+            self._state = ArmState.SUCCEEDED
+        else:
+            self.get_logger().error(
+                f'Cartesian exec failed: status={res.status}, error_code={error_code_val}')
+            self._state = ArmState.ABORTED
+        self._publish_status(self._state)
+
+    def _fallback_to_lin_or_ompl(self):
+        """Cartesian path başarısız olduğunda LIN veya OMPL'e düş."""
+        if self._ik_target_pose is None:
+            self._state = ArmState.ABORTED
+            self._publish_status(ArmState.ABORTED)
+            return
+
+        self.get_logger().info('Cartesian fallback: trying Pilz LIN...')
+        self._planning_pipeline = 'pilz_industrial_motion_planner'
+        self._planner_type = 'LIN'
+        self._state = ArmState.PLANNING
+        self._publish_status(ArmState.PLANNING)
+        self._send_cartesian_goal(self._ik_target_pose, include_orientation=True)
 
     def _build_workspace_bounds(self, goal):
         """Workspace sınırlarını MoveGroup goal'una ekle."""
@@ -1013,13 +1265,16 @@ class ArmController(Node):
         self._move_start_time = self.get_clock().now().nanoseconds / 1e9
         self._action_client.send_goal_async(goal).add_done_callback(self._goal_response)
 
-    def _send_joint_goal(self, positions, velocity_override=None, acceleration_override=None):
+    def _send_joint_goal(self, positions, velocity_override=None, acceleration_override=None,
+                         path_orientation_constraint=None):
         """PTP / OMPL için joint constraint goal gönder.
 
         Args:
             positions: Joint hedef pozisyonları.
             velocity_override: Opsiyonel hız ölçekleme (0-1). None ise parametre değeri kullanılır.
             acceleration_override: Opsiyonel ivme ölçekleme (0-1). None ise parametre değeri kullanılır.
+            path_orientation_constraint: Opsiyonel OrientationConstraint. Set edilirse
+                path boyunca (sadece goal'da değil) orientation zorlanır. OMPL ile kullanılır.
         """
         if not self._action_client.wait_for_server(timeout_sec=5.0):
             self.get_logger().error('move_action server not available!')
@@ -1034,6 +1289,16 @@ class ArmController(Node):
             goal.request.max_velocity_scaling_factor = float(velocity_override)
         if acceleration_override is not None:
             goal.request.max_acceleration_scaling_factor = float(acceleration_override)
+
+        # Path constraints: orientation constraint along the entire path
+        if path_orientation_constraint is not None:
+            path_constraints = Constraints()
+            path_constraints.orientation_constraints.append(path_orientation_constraint)
+            goal.request.path_constraints = path_constraints
+            # OMPL needs more time with path constraints
+            goal.request.allowed_planning_time = max(
+                goal.request.allowed_planning_time, 15.0)
+            goal.request.num_planning_attempts = 15
 
         joint_names = self.get_parameter('arm_joints').value
         constraints = Constraints()
@@ -1068,9 +1333,38 @@ class ArmController(Node):
         self.get_logger().info('Goal accepted, executing...')
         self._state = ArmState.EXECUTING
         self._publish_status(ArmState.EXECUTING)
+        self._current_goal_handle = handle
+        # MoveGroup takılı kalırsa (Pilz LIN Y-offset gibi) otomatik iptal.
+        # Coordinator'ın 45s timeout'undan önce ABORTED yayınlanır.
+        exec_timeout_sec = self.get_parameter('planning_time').value * 4.0 + 10.0
+        if self._exec_cancel_timer is not None:
+            self._exec_cancel_timer.cancel()
+            self._exec_cancel_timer = None
+        self._exec_cancel_timer = self.create_timer(exec_timeout_sec, self._on_exec_timeout)
         handle.get_result_async().add_done_callback(self._result_callback)
 
+    def _on_exec_timeout(self):
+        """MoveGroup hedefi planning_time*4+10 saniyede tamamlanmazsa iptal et."""
+        if self._exec_cancel_timer is not None:
+            self._exec_cancel_timer.cancel()
+            self._exec_cancel_timer = None
+        if self._state == ArmState.EXECUTING and self._current_goal_handle is not None:
+            self.get_logger().warning(
+                'MoveGroup execution timeout — hedef iptal ediliyor, ABORTED yayınlanıyor...')
+            try:
+                self._current_goal_handle.cancel_goal_async()
+            except Exception as e:
+                self.get_logger().error(f'Goal cancel failed: {e}')
+            self._current_goal_handle = None
+            self._state = ArmState.ABORTED
+            self._publish_status(ArmState.ABORTED)
+
     def _result_callback(self, future):
+        # Bekleyen cancel timer'ı kapat
+        if self._exec_cancel_timer is not None:
+            self._exec_cancel_timer.cancel()
+            self._exec_cancel_timer = None
+        self._current_goal_handle = None
         try:
             res = future.result()
         except Exception as e:

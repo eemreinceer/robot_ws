@@ -36,7 +36,7 @@ arm_controller:
     allow_partial_joints_goal: false
     constraints:
       stopped_velocity_tolerance: 0.01
-      goal_time: 0.6
+      goal_time: 2.0
 
 gripper_controller:
   ros__parameters:
@@ -52,3 +52,6 @@ gripper_controller:
     state_publish_rate: 100.0
     action_monitor_rate: 20.0
     allow_partial_joints_goal: false
+    constraints:
+      stopped_velocity_tolerance: 0.05
+      goal_time: 5.0

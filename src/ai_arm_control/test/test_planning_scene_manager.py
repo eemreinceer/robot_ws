@@ -41,6 +41,31 @@ class TestPlanningSceneManagerAcm:
             assert _is_allowed(acm, 'ground_plane', link)
 
     def test_unlisted_robot_pairs_remain_checked(self):
+        """ALLOWED_SELF_COLLISION_PAIRS'da olmayan çiftler collision check'te kalmalı.
+
+        Not: Aşağıdaki üç çift ('base_link/Link_3', 'Link_1/Link_6',
+        'Link_2/Gripper_link1') eskiden 'checked kalmalı' diye test ediliyordu
+        ama runtime'da START_STATE_IN_COLLISION yaratıyorlardı; bilinçli olarak
+        ALLOWED_SELF_COLLISION_PAIRS'a eklendiler (planning_scene_manager.py:60-66).
+        Bu test sadece gerçekten allow EDİLMEMİŞ çiftleri kontrol eder.
+        """
         acm = self.node._build_allowed_collision_matrix()
 
-        assert not _is_allowed(acm, 'base_link', 'Link_3')
+        # base_link ↔ Link_6: hiç beklenmeyen, allow edilmemiş
+        assert not _is_allowed(acm, 'base_link', 'Link_6')
+        # base_link ↔ Link_4 / Link_5: doğal olarak collision check'te kalır
+        assert not _is_allowed(acm, 'base_link', 'Link_4')
+        assert not _is_allowed(acm, 'base_link', 'Link_5')
+
+    def test_tcp_neighbor_pairs_allowed_per_srdf(self):
+        """SRDF disable_collisions girdileri (my_robot.srdf:39-41) ACM'de yansımalı."""
+        acm = self.node._build_allowed_collision_matrix()
+
+        # tcp ↔ Link_6 (Adjacent), tcp ↔ Gripper_link{1,2} (Default)
+        assert _is_allowed(acm, 'Link_6', 'tcp')
+        assert _is_allowed(acm, 'tcp', 'Gripper_link1')
+        assert _is_allowed(acm, 'tcp', 'Gripper_link2')
+
+    def test_tcp_in_robot_links(self):
+        """tcp resmi tip-link; ACM tablosunda mevcut olmalı."""
+        assert 'tcp' in self.node.ROBOT_LINKS

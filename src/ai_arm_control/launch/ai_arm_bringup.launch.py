@@ -14,22 +14,24 @@ import os
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo
 from launch.conditions import IfCondition, UnlessCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.substitutions import FindPackageShare
 from ament_index_python.packages import get_package_share_directory
 
 
 def generate_launch_description():
-    # Paket yolları
+    # Paket yolları (yalnızca default değer için kullanılır)
     pkg_share = get_package_share_directory('ai_arm_control')
-    params_file = os.path.join(pkg_share, 'config', 'ai_arm_params.yaml')
+    default_params_file = os.path.join(pkg_share, 'config', 'ai_arm_params.yaml')
+
+    # Runtime'da `params_file:=<path>` ile override edilebilir.
+    params_file = LaunchConfiguration('params_file')
 
     # ---- Argümanlar ----
     declared_arguments = [
         DeclareLaunchArgument(
             'params_file',
-            default_value=params_file,
+            default_value=default_params_file,
             description='Parametre dosyası yolu'
         ),
         DeclareLaunchArgument(
@@ -46,7 +48,8 @@ def generate_launch_description():
 
     # ---- Gazebo Kamera → ROS2 Bridge ----
     # ai_camera.sdf'deki kamera sensöründen gelen görüntüyü
-    # ROS2 /camera/image_raw topic'ine köprüler
+    # ROS2 /camera/image_raw topic'ine köprüler. launch_camera_bridge:=false
+    # ile devre dışı bırakılabilir (örn. gerçek donanım veya farklı bridge).
     camera_bridge = Node(
         package='ros_gz_bridge',
         executable='parameter_bridge',
@@ -56,6 +59,7 @@ def generate_launch_description():
         ],
         output='screen',
         parameters=[{'use_sim_time': True}],
+        condition=IfCondition(LaunchConfiguration('launch_camera_bridge')),
     )
 
     # ---- Kamera Statik TF ----
@@ -122,6 +126,59 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('use_bt')),
     )
 
+    # ---- BT Action Servers (use_bt:=true ile aktif) ----
+    use_sim_time_param = {'use_sim_time': True}
+    use_bt_condition = IfCondition(LaunchConfiguration('use_bt'))
+
+    move_to_pose_server_node = Node(
+        package='ai_arm_control',
+        executable='move_to_pose_server',
+        name='move_to_pose_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    move_cartesian_relative_server_node = Node(
+        package='ai_arm_control',
+        executable='move_cartesian_relative_server',
+        name='move_cartesian_relative_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    move_to_named_target_server_node = Node(
+        package='ai_arm_control',
+        executable='move_to_named_target_server',
+        name='move_to_named_target_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    set_gripper_span_server_node = Node(
+        package='ai_arm_control',
+        executable='set_gripper_span_server',
+        name='set_gripper_span_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    attach_object_server_node = Node(
+        package='ai_arm_control',
+        executable='attach_object_server',
+        name='attach_object_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+    detach_object_server_node = Node(
+        package='ai_arm_control',
+        executable='detach_object_server',
+        name='detach_object_server',
+        output='screen',
+        parameters=[params_file, use_sim_time_param],
+        condition=use_bt_condition,
+    )
+
     # ---- Position Error Node ----
     position_error_node = Node(
         package='ai_arm_control',
@@ -141,6 +198,12 @@ def generate_launch_description():
             arm_controller_node,
             coordinator_node,
             bt_executor_node,
+            move_to_pose_server_node,
+            move_cartesian_relative_server_node,
+            move_to_named_target_server_node,
+            set_gripper_span_server_node,
+            attach_object_server_node,
+            detach_object_server_node,
             position_error_node,
             LogInfo(msg='✅ Tüm node\'lar başlatıldı.'),
         ]

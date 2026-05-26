@@ -1,18 +1,25 @@
 import pytest
-from ai_arm_control.vision_node import VisionNode
-from geometry_msgs.msg import Vector3
+from ai_arm_control.gz_scene_parser import parse_model_dimensions
 
 
 class TestVisionDimensionsParsing:
-    def test_read_sdf_dimensions_red_box(self):
-        """Hardcoded true_red_box boyutlari"""
-        # VisionNode._read_sdf_dimensions static method olarak test edilemez
-        # Ancak node olusturmadan logic test edilebilir
-        # Burada VisionNode'un SDF fallback degerlerini test ediyoruz
-        dims = (0.05, 0.05, 0.05)
-        assert dims[0] == pytest.approx(0.05, abs=1e-6)
-        assert dims[1] == pytest.approx(0.05, abs=1e-6)
-        assert dims[2] == pytest.approx(0.05, abs=1e-6)
+    def test_scene_collision_dimensions_not_hardcoded(self):
+        """Gazebo scene collision box overrides fixed 0.05 fallback."""
+        scene = """
+        model {
+          name: "true_red_box"
+          link {
+            name: "link"
+            collision {
+              geometry {
+                box { size { x: 0.07 y: 0.07 z: 0.07 } } }
+              }
+            }
+          }
+        }
+        """
+        dims = parse_model_dimensions(scene, 'true_red_box', 'link')
+        assert dims == pytest.approx((0.07, 0.07, 0.07), abs=1e-6)
 
 
 class TestObjectCenterCalculation:

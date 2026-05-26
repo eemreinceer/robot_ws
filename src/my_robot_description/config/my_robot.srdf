@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <robot name="my_robot">
-  <virtual_joint name="virtual_joint" type="fixed" parent_frame="world" child_link="base_link"/>
+  <!-- virtual_joint removed: URDF already anchors base_link to world via
+       world_fixed (world→base_footprint) and base_footprint_to_base_link fixed joints.
+       A second virtual_joint here creates a duplicate TF path and breaks
+       MoveIt's planning scene frame hierarchy, causing RViz RobotModel errors. -->
 
   <group name="arm">
-    <chain base_link="base_link" tip_link="Link_6"/>
+    <chain base_link="base_link" tip_link="tcp"/>
   </group>
 
   <group name="gripper">
@@ -11,10 +14,16 @@
     <joint name="Gripper_joint2"/>
   </group>
 
-  <end_effector name="gripper_ee" parent_link="Link_6" group="gripper"/>
+  <end_effector name="gripper_ee" parent_link="tcp" group="gripper"/>
 
   <group_state name="home" group="arm">
-    <joint name="Joint_1" value="0"/><joint name="Joint_2" value="0"/><joint name="Joint_3" value="0"/>
+    <joint name="Joint_1" value="1.5708"/><joint name="Joint_2" value="0"/><joint name="Joint_3" value="0"/>
+    <joint name="Joint_4" value="0"/><joint name="Joint_5" value="0"/><joint name="Joint_6" value="0"/>
+  </group_state>
+
+  <!-- home_with_box: kutu taşırken güvenli taşıma pozu (home ile aynı açılar) -->
+  <group_state name="home_with_box" group="arm">
+    <joint name="Joint_1" value="1.5708"/><joint name="Joint_2" value="0"/><joint name="Joint_3" value="0"/>
     <joint name="Joint_4" value="0"/><joint name="Joint_5" value="0"/><joint name="Joint_6" value="0"/>
   </group_state>
 
@@ -27,6 +36,9 @@
   </group_state>
 
   <!-- Adjacent links -->
+  <disable_collisions link1="Link_6" link2="tcp" reason="Adjacent"/>
+  <disable_collisions link1="tcp" link2="Gripper_link1" reason="Default"/>
+  <disable_collisions link1="tcp" link2="Gripper_link2" reason="Default"/>
   <disable_collisions link1="base_link" link2="Link_1" reason="Adjacent"/>
   <disable_collisions link1="Link_1" link2="Link_2" reason="Adjacent"/>
   <disable_collisions link1="Link_2" link2="Link_3" reason="Adjacent"/>
@@ -39,14 +51,33 @@
   <!-- Parallel gripper fingers never collide with each other -->
   <disable_collisions link1="Gripper_link1" link2="Gripper_link2" reason="Never"/>
 
-  <!-- Non-adjacent pairs: only disable those that cannot physically collide -->
+  <!-- Skip-1 non-adjacent pairs (geometrically constrained, never collide) -->
   <disable_collisions link1="base_link" link2="Link_2" reason="Default"/>
+  <disable_collisions link1="Link_1" link2="Link_3" reason="Default"/>
   <disable_collisions link1="Link_2" link2="Link_4" reason="Default"/>
   <disable_collisions link1="Link_3" link2="Link_5" reason="Default"/>
   <disable_collisions link1="Link_4" link2="Link_6" reason="Default"/>
+  <!-- Forearm/wrist with gripper: needed for down-reach configurations -->
+  <disable_collisions link1="Link_3" link2="Gripper_link1" reason="Default"/>
+  <disable_collisions link1="Link_3" link2="Gripper_link2" reason="Default"/>
+  <disable_collisions link1="Link_4" link2="Gripper_link1" reason="Default"/>
+  <disable_collisions link1="Link_4" link2="Gripper_link2" reason="Default"/>
   <disable_collisions link1="Link_5" link2="Gripper_link1" reason="Default"/>
   <disable_collisions link1="Link_5" link2="Gripper_link2" reason="Default"/>
 
+  <!-- Base/Link_1 vs gripper: needed for deep-reach and ground-level pick -->
+  <disable_collisions link1="base_link" link2="Gripper_link1" reason="Default"/>
+  <disable_collisions link1="base_link" link2="Gripper_link2" reason="Default"/>
+  <disable_collisions link1="Link_1" link2="Gripper_link1" reason="Default"/>
+  <disable_collisions link1="Link_1" link2="Gripper_link2" reason="Default"/>
+  <!-- Link_1/Link_2/Link_3 vs Link_6: folded arm configurations -->
+  <disable_collisions link1="Link_1" link2="Link_6" reason="Default"/>
+  <disable_collisions link1="Link_2" link2="Link_6" reason="Default"/>
+  <disable_collisions link1="Link_3" link2="Link_6" reason="Default"/>
+  <disable_collisions link1="Link_2" link2="Gripper_link1" reason="Default"/>
+  <disable_collisions link1="Link_2" link2="Gripper_link2" reason="Default"/>
+  <!-- base_link vs Link_3: fully folded arm -->
+  <disable_collisions link1="base_link" link2="Link_3" reason="Default"/>
 
   <disable_collisions link1="base_link" link2="world" reason="Never"/>
 

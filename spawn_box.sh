@@ -6,18 +6,24 @@
 
 set -e
 
-if [ $# -ne 3 ]; then
-    echo "Kullanim: $0 <X> <Y> <Z>"
+if [ $# -lt 3 ] || [ $# -gt 6 ]; then
+    echo "Kullanim: $0 <X> <Y> <Z> [SX SY SZ]"
+    echo "  X Y Z   : model pose (m)"
+    echo "  SX SY SZ: box size width depth height (m), default 0.05 each"
     echo "Ornek:    $0 0.20 0.00 0.05"
+    echo "Ornek:    $0 0.20 0.00 0.05 0.08 0.06 0.04"
     exit 1
 fi
 
 X=$1
 Y=$2
 Z=$3
+SX=${4:-0.05}
+SY=${5:-0.05}
+SZ=${6:-0.05}
 
 MODEL_NAME="true_red_box"
-BOX_SIZE="0.05 0.05 0.05"
+BOX_SIZE="${SX} ${SY} ${SZ}"
 
 SDF=$(cat <<EOF
 <?xml version="1.0"?>
@@ -70,7 +76,7 @@ gz service -s /world/empty/remove \
     --req "name: '${MODEL_NAME}', type: MODEL" \
     || true
 
-echo "Kirmizi kutu spawn ediliyor: X=${X}, Y=${Y}, Z=${Z}"
+echo "Kirmizi kutu spawn ediliyor: pose=(${X}, ${Y}, ${Z}) size=(${SX}, ${SY}, ${SZ}) m"
 
 gz service -s /world/empty/create \
     --reqtype gz.msgs.EntityFactory \

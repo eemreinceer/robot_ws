@@ -28,7 +28,7 @@ int main(int argc, char** argv)
   factory.registerNodeType<ai_arm_bt::SetGripperSpanNode>("SetGripperSpan", params);
   factory.registerNodeType<ai_arm_bt::AttachObjectNode>("AttachObject", params);
   factory.registerNodeType<ai_arm_bt::DetachObjectNode>("DetachObject", params);
-  factory.registerNodeType<ai_arm_bt::DetectObjectNode>("DetectObject");
+  factory.registerNodeType<ai_arm_bt::DetectObjectNode>("DetectObject", params);
 
   auto pkg_dir = ament_index_cpp::get_package_share_directory("ai_arm_bt");
   auto tree_path = pkg_dir + "/trees/pick_and_place.xml";

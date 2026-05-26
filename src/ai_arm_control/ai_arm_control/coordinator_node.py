@@ -25,6 +25,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
 from geometry_msgs.msg import PoseStamped, Vector3, Pose, Quaternion
+from sensor_msgs.msg import JointState
 from std_msgs.msg import String, Float64
 from moveit_msgs.msg import AttachedCollisionObject, CollisionObject
 from shape_msgs.msg import SolidPrimitive
@@ -43,6 +44,19 @@ _STATUS_QOS = QoSProfile(
 # Sabit: gripper-down quaternion (180° Y dönüşü)
 _GRIPPER_DOWN = Quaternion(x=0.0, y=1.0, z=0.0, w=0.0)
 
+# Joint_2 URDF Z-yaw offset: arm_controller ile aynı değer
+_J2_YAW_OFFSET = 1.2093
+
+# Sweep pozu: J1 hedefe dönük, J2-J6 sabit yatay geçiş konfig
+# Arm yere paralel (~0.32m), IK analiz sonucu. TCP z≈0.32m.
+_SWEEP_J2 = -1.20   # omuz ileri (daha az eğik → collision margin)
+_SWEEP_J3 =  0.50   # dirsek orta bükük
+_SWEEP_J4 =  0.0
+_SWEEP_J5 = -1.87   # bilek: J2+J3+J5 ≈ -2.57 ≈ -π*0.82 → gripper neredeyse aşağı
+_SWEEP_J6 =  0.0
+
+_ARM_JOINTS = ['Joint_1', 'Joint_2', 'Joint_3', 'Joint_4', 'Joint_5', 'Joint_6']
+
 
 class Step:
     """Pipeline adım sabitleri — her adım bağımsız IK çözümü üretir."""
@@ -51,8 +65,9 @@ class Step:
     DETECTING         = 'DETECTING'          # 1. İlk tespit
     CONFIRMING        = 'CONFIRMING'         # 1. Tutarlılık doğrulama
 
-    # Adım 2: Hover (position-only IK)
-    HOVER             = 'HOVER'              # 2. 15 cm yukarı PTP
+    # Adım 2: Dönüş + Hover
+    SWEEP             = 'SWEEP'             # 2a. position-only PTP — kol yatay, J1 döner
+    HOVER             = 'HOVER'             # 2b. gripper-down PTP — hover yüksekliğine çık
 
     # Adım 3: Gripper senaryosu
     GRIPPER_OPEN      = 'GRIPPER_OPEN'       # 3. Açılma bekleniyor
@@ -91,6 +106,7 @@ class CoordinatorNode(Node):
         self.declare_parameter('gripper_adjust_seconds',   2.0)
         self.declare_parameter('gripper_grasp_seconds',    6.0)
         self.declare_parameter('grab_wait_seconds',        0.5)
+        self.declare_parameter('min_grasp_z',              0.07)   # J3 zemin çarpışması için min TCP yüksekliği
         self.declare_parameter('approach_z_offset',        0.15)   # hover offset (tcp)
         self.declare_parameter('retreat_z_offset',         0.12)
         self.declare_parameter('drop_lower_z_offset',      0.03)
@@ -142,9 +158,11 @@ class CoordinatorNode(Node):
         self._target_pub      = self.create_publisher(PoseStamped, '/target_pose', 10)
         self._planner_pub     = self.create_publisher(String, '/planner_type', 10)
         self._named_pub       = self.create_publisher(String, '/named_target', 10)
+        self._joint_target_pub = self.create_publisher(JointState, '/joint_target', 10)
         self._gripper_pub     = self.create_publisher(String, '/gripper/command', 10)
         self._gripper_span_pub = self.create_publisher(Float64, '/gripper/target_span', 10)
         self._status_pub      = self.create_publisher(String, '/coordinator_status', 10)
+        self._path_constraint_pub = self.create_publisher(String, '/path_constraint_mode', 10)
         self._attach_pub      = self.create_publisher(
             AttachedCollisionObject, '/planning_scene/attach_object', 10)
         self._detach_pub      = self.create_publisher(
@@ -168,6 +186,7 @@ class CoordinatorNode(Node):
         self._grasp_x = 0.0
         self._grasp_y = 0.0
 
+        self._startup_time = self._now()
         self.create_timer(0.5, self._tick, callback_group=self._timer_cg)
         self.get_logger().info('Pick-and-Place Pipeline v4 hazır.')
         self._pub_status()
@@ -221,7 +240,9 @@ class CoordinatorNode(Node):
     # ------------------------------------------------------------------
 
     def _hover_z(self, grasp_z: float) -> float:
-        return grasp_z + self.get_parameter('approach_z_offset').value
+        raw = grasp_z + self.get_parameter('approach_z_offset').value
+        # Minimum hover z — 90 derecelik omuz/dirsek açısı için yüksekliği 0.45'e çıkarıyoruz
+        return max(raw, 0.45)
 
     # ------------------------------------------------------------------
     # Adım 3 — Gripper senaryosu
@@ -251,12 +272,15 @@ class CoordinatorNode(Node):
         ADIM 4a için tcp hedef z.
         tcp = kavrama noktası (parmak uçları arası merkez).
         tcp_z = ground_z + box_height * fraction
+        min_grasp_z ile sınırlanır → J3 zemini geçmez.
         """
+        min_z = self.get_parameter('min_grasp_z').value
         if self._object_dimensions is not None:
-            return (self.get_parameter('ground_plane_z').value
-                    + self._object_dimensions.z
-                    * self.get_parameter('grasp_height_fraction').value)
-        return self.get_parameter('default_grasp_z_offset').value
+            z = (self.get_parameter('ground_plane_z').value
+                 + self._object_dimensions.z
+                 * self.get_parameter('grasp_height_fraction').value)
+            return max(z, min_z)
+        return max(self.get_parameter('default_grasp_z_offset').value, min_z)
 
     def _compute_drop_z(self) -> float:
         """
@@ -293,6 +317,30 @@ class CoordinatorNode(Node):
             f'pos=({x:.3f},{y:.3f},{z:.3f}) '
             f'ori={"gripper-down" if orientation else "free"}'
         )
+
+    def _send_sweep(self, tx: float, ty: float):
+        """Direkt joint-space PTP: J1 hedefe dönük, kol yatay geçiş pozunda.
+
+        IK yok — arm_controller /joint_target'i doğrudan _send_joint_goal'a verir.
+        J1 = atan2(ty, tx) - J2_YAW_OFFSET  →  nesneye dönük
+        J2-J6 = sabit yatay konfig           →  kol yere paralel, takla yok.
+        """
+        import math as _m
+        j1 = _m.atan2(ty, tx) - _J2_YAW_OFFSET
+        j1 = max(-3.14, min(3.14, j1))
+        positions = [j1, _SWEEP_J2, _SWEEP_J3, _SWEEP_J4, _SWEEP_J5, _SWEEP_J6]
+
+        js = JointState()
+        js.header.stamp = self._now().to_msg()
+        js.name     = _ARM_JOINTS
+        js.position = positions
+
+        self._arm_status = 'UNKNOWN'
+        self._joint_target_pub.publish(js)
+        self.get_logger().info(
+            f'[SWEEP] joint_target gonderildi: '
+            f'J1={j1:.3f}r  J2={_SWEEP_J2}  J3={_SWEEP_J3}  '
+            f'J5={_SWEEP_J5}  (tx={tx:.3f}, ty={ty:.3f})')
 
     def _send_home(self, with_box: bool = False):
         target = 'home_with_box' if with_box else 'home'
@@ -347,6 +395,9 @@ class CoordinatorNode(Node):
     def _on_detection(self, msg: PoseStamped):
         if self._step not in (Step.IDLE, Step.DETECTING, Step.CONFIRMING,
                               Step.HOVER, Step.GRIPPER_OPEN):
+            return
+        # Startup grace period: ignore detections for first 5s
+        if self._elapsed(self._startup_time) < 5.0:
             return
         self._last_detection = msg
         if self._step == Step.IDLE:
@@ -405,13 +456,36 @@ class CoordinatorNode(Node):
                 self.get_logger().info(f'Gripper açılıyor: {span:.3f} m')
 
                 # ──────────────────────────────────────────────────────
-                # ADIM 2 — Hover IK çözümü (gripper-down, PTP)
+                # ADIM 2a — SWEEP: direkt joint-space PTP, IK yok
+                # J1 nesneye döner, J2-J6 sabit yatay konfig.
+                # Kol yere paralel döner, takla atmaz.
                 # ──────────────────────────────────────────────────────
+                self.get_logger().info(
+                    f'ADIM 2a: Sweep joint-goal → '
+                    f'nesne=({pose.pose.position.x:.3f},{pose.pose.position.y:.3f})')
+                self._send_sweep(pose.pose.position.x, pose.pose.position.y)
+                self._step = Step.SWEEP
+                self._t_step = self._now()
+                self._hover_dim_samples = 0
+
+        # ──────────────────────────────────────────────────────────────
+        # ADIM 2a — SWEEP yürütme
+        # Kol yatay pozisyona gelince gripper-down ile hover'a çık.
+        # ──────────────────────────────────────────────────────────────
+        elif self._step == Step.SWEEP:
+            status  = self._arm_status
+            timeout = self.get_parameter('motion_timeout').value
+            if status == 'SUCCEEDED':
+                self.get_logger().info('ADIM 2a ✓ Sweep pozu: kol yatay, J1 hedef yönünde.')
+                if not self._confirmed_detections and self._last_detection:
+                    self._confirmed_detections = [self._last_detection]
+                pose = self._avg_pose()
                 grasp_z = self._compute_grasp_z()
                 h_z = self._hover_z(grasp_z)
                 self.get_logger().info(
-                    f'ADIM 2: Hover IK üretiliyor → tcp=({pose.pose.position.x:.3f},'
+                    f'ADIM 2b: Hover IK üretiliyor → tcp=({pose.pose.position.x:.3f},'
                     f'{pose.pose.position.y:.3f},{h_z:.3f}) [gripper-down PTP]')
+                self._path_constraint_pub.publish(String(data='gripper_down'))
                 self._ik_send(
                     pose.pose.position.x,
                     pose.pose.position.y,
@@ -423,8 +497,26 @@ class CoordinatorNode(Node):
                 self._t_step = self._now()
                 self._hover_dim_samples = 0
 
+            elif status in ('ABORTED', 'REJECTED'):
+                self._pick_attempts += 1
+                max_att = self.get_parameter('max_pick_attempts').value
+                if self._pick_attempts < max_att and self._confirmed_detections:
+                    self.get_logger().warning(
+                        f'Sweep basarisiz ({self._pick_attempts}/{max_att}), '
+                        f'tekrar deneniyor...')
+                    pose = self._avg_pose()
+                    self._send_sweep(pose.pose.position.x, pose.pose.position.y)
+                    self._t_step = self._now()
+                else:
+                    self.get_logger().error('Sweep basarisiz → HOME')
+                    self._go_home_recovery()
+
+            elif self._elapsed(self._t_step) > timeout:
+                self.get_logger().error('Sweep zaman asimi → HOME')
+                self._go_home_recovery()
+
         # ──────────────────────────────────────────────────────────────
-        # ADIM 2 — Hover bekleme (hover'dayken boyutu ve pozu güncelle)
+        # ADIM 2b — Hover bekleme (hover'dayken boyutu ve pozu güncelle)
         # ──────────────────────────────────────────────────────────────
         elif self._step == Step.HOVER:
             status = self._arm_status
@@ -491,14 +583,15 @@ class CoordinatorNode(Node):
             self._grasp_y = pose.pose.position.y
 
             # ──────────────────────────────────────────────────────────
-            # ADIM 4a — İniş IK çözümü (full-6DOF, gripper-down, LIN)
+            # ADIM 4a — İniş (Cartesian Path: düz-çizgi, gripper-down)
             # ──────────────────────────────────────────────────────────
             self.get_logger().info(
-                f'ADIM 4a: İniş IK üretiliyor → tcp=({self._grasp_x:.3f},'
-                f'{self._grasp_y:.3f},{grasp_z:.3f}) [gripper-down LIN]')
+                f'ADIM 4a: İniş Cartesian path → tcp=({self._grasp_x:.3f},'
+                f'{self._grasp_y:.3f},{grasp_z:.3f}) [gripper-down CARTESIAN]')
+            self._path_constraint_pub.publish(String(data='gripper_down'))
             self._ik_send(
                 self._grasp_x, self._grasp_y, grasp_z,
-                planner='LIN',
+                planner='CARTESIAN',
                 orientation=_GRIPPER_DOWN,
             )
             self._step  = Step.GRASP_DESCENT
@@ -560,16 +653,17 @@ class CoordinatorNode(Node):
                     self._attach_box()
 
                     # ──────────────────────────────────────────────────
-                    # ADIM 4c — Yükseliş IK çözümü (LIN, gripper-down)
+                    # ADIM 4c — Yükseliş (Cartesian Path: düz-çizgi, gripper-down)
                     # ──────────────────────────────────────────────────
                     grasp_z = self._compute_grasp_z()
                     lift_z  = self._hover_z(grasp_z)
                     self.get_logger().info(
-                        f'ADIM 4c: Yükseliş IK üretiliyor → tcp=({self._grasp_x:.3f},'
-                        f'{self._grasp_y:.3f},{lift_z:.3f}) [gripper-down LIN]')
+                        f'ADIM 4c: Yükseliş Cartesian path → tcp=({self._grasp_x:.3f},'
+                        f'{self._grasp_y:.3f},{lift_z:.3f}) [gripper-down CARTESIAN]')
+                    self._path_constraint_pub.publish(String(data='gripper_down'))
                     self._ik_send(
                         self._grasp_x, self._grasp_y, lift_z,
-                        planner='LIN',
+                        planner='CARTESIAN',
                         orientation=_GRIPPER_DOWN,
                     )
                     self._step  = Step.GRASP_LIFT
@@ -588,6 +682,7 @@ class CoordinatorNode(Node):
                 # ──────────────────────────────────────────────────────
                 # ADIM 5 — Home IK çözümü (joint-space PTP, düşük hız)
                 # ──────────────────────────────────────────────────────
+                self._path_constraint_pub.publish(String(data='none'))
                 self.get_logger().info(
                     'ADIM 5: Home IK üretiliyor → joint-space PTP (home_with_box)')
                 self._step = Step.HOME_WITH_BOX
@@ -630,7 +725,8 @@ class CoordinatorNode(Node):
                 drop_z = self._compute_drop_z()
                 self.get_logger().info(
                     f'ADIM 6a: Yere bırakma IK üretiliyor → tcp=({self._home_ee_x:.3f},'
-                    f'{self._home_ee_y:.3f},{drop_z:.3f}) [OMPL]')
+                    f'{self._home_ee_y:.3f},{drop_z:.3f}) [OMPL + gripper-down constraint]')
+                self._path_constraint_pub.publish(String(data='gripper_down'))
                 self._ik_send(
                     self._home_ee_x, self._home_ee_y, drop_z,
                     planner='ompl/RRTConnect',
@@ -659,6 +755,7 @@ class CoordinatorNode(Node):
             timeout = self.get_parameter('motion_timeout').value
             if status == 'SUCCEEDED':
                 self.get_logger().info('ADIM 6a ✓ Bırakma yüksekliğine ulaşıldı.')
+                self._path_constraint_pub.publish(String(data='none'))
 
                 # ──────────────────────────────────────────────────────
                 # ADIM 6b — Gripper aç + detach
@@ -671,6 +768,7 @@ class CoordinatorNode(Node):
 
             elif status in ('ABORTED', 'REJECTED'):
                 self.get_logger().warning('Bırakma yürütme başarısız — yerinde bırakılıyor.')
+                self._path_constraint_pub.publish(String(data='none'))
                 self._detach_box()
                 self._send_gripper('open')
                 self._step  = Step.RELEASING
@@ -678,6 +776,7 @@ class CoordinatorNode(Node):
 
             elif self._elapsed(self._t_step) > timeout:
                 self.get_logger().error('Bırakma zaman aşımı — yerinde bırakılıyor.')
+                self._path_constraint_pub.publish(String(data='none'))
                 self._detach_box()
                 self._send_gripper('open')
                 self._step  = Step.RELEASING
@@ -730,8 +829,10 @@ class CoordinatorNode(Node):
                 self._step = Step.IDLE
                 self._reset_state()
             elif status in ('ABORTED', 'REJECTED'):
-                self.get_logger().warning('HOME hareketi başarısız, yeniden deneniyor…')
-                self._send_home(with_box=False)
+                # Retry only if at least 3s elapsed (avoid flooding move_group)
+                if self._elapsed(self._t_step) > 3.0:
+                    self.get_logger().warning('HOME hareketi başarısız, yeniden deneniyor…')
+                    self._send_home(with_box=False)
             elif self._elapsed(self._t_step) > timeout:
                 self.get_logger().error('HOME zaman aşımı → IDLE (zorla)')
                 self._step = Step.IDLE
@@ -744,6 +845,7 @@ class CoordinatorNode(Node):
     # ------------------------------------------------------------------
 
     def _go_home_recovery(self):
+        self._path_constraint_pub.publish(String(data='none'))
         self._step = Step.RETURNING_HOME
         self._send_home(with_box=False)
 
