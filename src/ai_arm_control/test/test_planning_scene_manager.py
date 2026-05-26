@@ -1,5 +1,7 @@
 import rclpy
-
+from moveit_msgs.msg import AttachedCollisionObject, CollisionObject
+from shape_msgs.msg import SolidPrimitive
+from geometry_msgs.msg import Pose
 from ai_arm_control.planning_scene_manager import PlanningSceneManager
 
 
@@ -33,12 +35,15 @@ class TestPlanningSceneManagerAcm:
         assert _is_allowed(acm, 'Link_4', 'Link_5')
         assert _is_allowed(acm, 'Link_5', 'Link_6')
 
-    def test_ground_plane_allowed_for_every_robot_link(self):
+    def test_ground_plane_remains_checked_for_moving_links(self):
         acm = self.node._build_allowed_collision_matrix()
 
+        assert _is_allowed(acm, 'base_link', 'ground_plane')
         for link in self.node.ROBOT_LINKS:
-            assert _is_allowed(acm, link, 'ground_plane')
-            assert _is_allowed(acm, 'ground_plane', link)
+            if link == 'base_link':
+                continue
+            assert not _is_allowed(acm, link, 'ground_plane')
+            assert not _is_allowed(acm, 'ground_plane', link)
 
     def test_unlisted_robot_pairs_remain_checked(self):
         """ALLOWED_SELF_COLLISION_PAIRS'da olmayan çiftler collision check'te kalmalı.
@@ -69,3 +74,23 @@ class TestPlanningSceneManagerAcm:
     def test_tcp_in_robot_links(self):
         """tcp resmi tip-link; ACM tablosunda mevcut olmalı."""
         assert 'tcp' in self.node.ROBOT_LINKS
+
+    def test_attached_object_only_allows_touch_links(self):
+        aco = AttachedCollisionObject()
+        aco.link_name = 'tcp'
+        aco.touch_links = ['tcp', 'Gripper_link1']
+        aco.object.id = 'box'
+        aco.object.operation = CollisionObject.ADD
+        primitive = SolidPrimitive()
+        primitive.type = SolidPrimitive.BOX
+        primitive.dimensions = [0.05, 0.05, 0.05]
+        aco.object.primitives.append(primitive)
+        aco.object.primitive_poses.append(Pose())
+
+        self.node._on_attach_request(aco)
+        acm = self.node._build_allowed_collision_matrix()
+
+        assert _is_allowed(acm, 'box', 'tcp')
+        assert _is_allowed(acm, 'box', 'Gripper_link1')
+        assert not _is_allowed(acm, 'box', 'Link_3')
+        assert not _is_allowed(acm, 'box', 'ground_plane')

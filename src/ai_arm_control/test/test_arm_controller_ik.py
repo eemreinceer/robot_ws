@@ -57,11 +57,7 @@ class TestGripperCommand:
         msgs = self._capture_publisher(self.node, "_gripper_pub")
         self.node._gripper_command_callback(String(data="dance"))
 
-        # "dance" falls to the else branch -> treated as open
-        assert len(msgs) == 1
-        assert msgs[0].points[0].positions == pytest.approx(
-            [-0.6981, -0.6981], abs=1e-4
-        )
+        assert len(msgs) == 0
 
 
 class TestIKResultHandling:
@@ -223,6 +219,23 @@ class TestSendJointGoal:
 
         assert self.node._state == ArmState.ERROR
         assert statuses[-1].data == ArmState.ERROR
+
+    def test_home_with_box_uses_configured_velocity_scale(self):
+        self.node._send_joint_goal = MagicMock()
+        self.node.set_parameters([
+            rclpy.parameter.Parameter(
+                "home_with_box_velocity_scale",
+                rclpy.Parameter.Type.DOUBLE,
+                0.07,
+            ),
+        ])
+
+        self.node._execute_named_target_by_name("home_with_box")
+
+        self.node._send_joint_goal.assert_called_once()
+        _, kwargs = self.node._send_joint_goal.call_args
+        assert kwargs["velocity_override"] == pytest.approx(0.07, abs=1e-6)
+        assert kwargs["acceleration_override"] == pytest.approx(0.07, abs=1e-6)
 
 
 class TestBoundaryJointValues:

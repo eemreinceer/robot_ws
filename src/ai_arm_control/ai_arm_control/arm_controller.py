@@ -94,6 +94,7 @@ class ArmController(Node):
         self.declare_parameter('validate_ik_with_fk', True)
         self.declare_parameter('ik_fk_tolerance_m', 0.02)
         self.declare_parameter('ik_avoid_collisions', True)
+        self.declare_parameter('home_with_box_velocity_scale', 0.15)
 
         # --- Kinematics & Control Modules ---
         self._fk = ForwardKinematics()
@@ -343,9 +344,8 @@ class ArmController(Node):
                 f'angle={target_angle:.3f}rad'
             )
         else:
-            # default: open
-            point.positions = [-0.6981, -0.6981]
-            point.time_from_start.sec = 1
+            self.get_logger().error(f'Unknown gripper command: {command}')
+            return
 
         traj.points.append(point)
         self._gripper_pub.publish(traj)
@@ -972,8 +972,15 @@ class ArmController(Node):
                 # Pilz PTP with low velocity: arm is always near hover after grasp lift
                 self._planning_pipeline = 'pilz_industrial_motion_planner'
                 self._planner_type = 'PTP'
+                velocity_scale = float(
+                    self.get_parameter('home_with_box_velocity_scale').value
+                )
                 self.get_logger().info('Moving to HOME with box (low velocity) via Pilz PTP...')
-                self._send_joint_goal(positions, velocity_override=0.15, acceleration_override=0.10)
+                self._send_joint_goal(
+                    positions,
+                    velocity_override=velocity_scale,
+                    acceleration_override=min(velocity_scale, 0.10),
+                )
             else:
                 # OMPL for plain home: more robust from arbitrary post-pipeline configs
                 self._planning_pipeline = 'ompl'

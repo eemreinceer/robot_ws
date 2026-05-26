@@ -730,7 +730,7 @@ class CoordinatorNode(Node):
                 self._ik_send(
                     self._home_ee_x, self._home_ee_y, drop_z,
                     planner='ompl/RRTConnect',
-                    orientation=self._home_ee_orient,
+                    orientation=_GRIPPER_DOWN,
                 )
                 self._step  = Step.PLACE_DESCENT
                 self._t_step = self._now()

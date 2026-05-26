@@ -74,6 +74,10 @@ class PlanningSceneManager(Node):
         ('tcp', 'Gripper_link2'),
     }
 
+    GROUND_CONTACT_ALLOWED_LINKS = {
+        'base_link',
+    }
+
     def __init__(self):
         super().__init__('planning_scene_manager')
 
@@ -119,19 +123,21 @@ class PlanningSceneManager(Node):
         allowed_pairs = {
             frozenset(pair) for pair in self.ALLOWED_SELF_COLLISION_PAIRS
         }
-        # Ground plane: allow contact with everything
+        # Ground contact stays collision-checked except for explicit exemptions.
         allowed_pairs.update(
-            frozenset((link, 'ground_plane')) for link in all_names
+            frozenset((link, 'ground_plane'))
+            for link in self.GROUND_CONTACT_ALLOWED_LINKS
+            if link in all_names
         )
-        # Attached objects: allow contact with ALL robot links
-        # (the object is part of the robot kinematic chain now)
+        # Attached objects: only the declared touch_links are exempt.
         for obj_id, touch_links in attached_touch_map.items():
-            # Allow collision between object and all robot links
-            for link in self.ROBOT_LINKS:
+            for link in touch_links:
+                if link in all_names:
+                    allowed_pairs.add(frozenset((obj_id, link)))
+            if obj_id in self.GROUND_CONTACT_ALLOWED_LINKS:
+                allowed_pairs.add(frozenset((obj_id, 'ground_plane')))
+            for link in self.GROUND_CONTACT_ALLOWED_LINKS:
                 allowed_pairs.add(frozenset((obj_id, link)))
-            # Also allow collision with ground (object may be near ground during drop)
-            allowed_pairs.add(frozenset((obj_id, 'ground_plane')))
-            # Allow collision between attached objects themselves
             for other_id in attached_touch_map:
                 if other_id != obj_id:
                     allowed_pairs.add(frozenset((obj_id, other_id)))

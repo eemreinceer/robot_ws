@@ -177,3 +177,19 @@ class TestPickPlaceV4Smoke:
         _bypass_startup_grace(self.node)
         self.node._on_detection(_make_pose(x=0.35, y=0.40))
         assert self.node._step in (Step.DETECTING, Step.CONFIRMING)
+
+    def test_place_descent_uses_gripper_down_orientation(self):
+        self.node._step = Step.HOME_WITH_BOX
+        self.node._arm_status = 'SUCCEEDED'
+        calls = []
+        self.node._ik_send = lambda x, y, z, planner, orientation=None: calls.append(
+            (x, y, z, planner, orientation)
+        )
+
+        self.node._tick()
+
+        assert len(calls) == 1
+        _, _, _, planner, orientation = calls[0]
+        assert planner == 'ompl/RRTConnect'
+        assert orientation.y == pytest.approx(1.0, abs=1e-6)
+        assert orientation.w == pytest.approx(0.0, abs=1e-6)
